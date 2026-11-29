@@ -1913,7 +1913,7 @@ _set_module_urls() {
 	fi
 
 	if [[ ${qbt_zlib_type} == "zlib" ]]; then
-		_wf_use zlib && github_tag[zlib]="v${qbt_workflow_versions[zlib]}" || github_tag[zlib]="$(_git_git ls-remote -q -t --refs "${github_url[zlib]}" | awk '{sub("refs/tags/", ""); if (tolower($2) ~ /-(rc|alpha|beta)/) next; sub("-[^0-9].*", "", $2); print $2}' | awk '!/^$/ && !/rc/ && /^v[0-9]+[-.]?[0-9]+[-.]?[0-9][-.]?[0-9]*$/' | sort -rV | head -n1)"
+		_wf_use zlib && github_tag[zlib]="v${qbt_workflow_versions[zlib]}" || github_tag[zlib]="$(_git_git ls-remote -q -t --refs "${github_url[zlib]}" | awk '{sub("refs/tags/", ""); if (tolower($2) ~ /-(rc|alpha|beta)/) next; sub("-[^0-9].*", "", $2); print $2}' | awk '!/^$/ && !/rc/ && /^v[0-9]+([.][0-9]+)+$/' | sort -rV | head -n1)"
 	elif [[ ${qbt_zlib_type} == "zlib-ng" ]]; then
 		_wf_use zlib && github_tag[zlib]="${qbt_workflow_versions[zlib]}" || github_tag[zlib]="develop"
 	fi
