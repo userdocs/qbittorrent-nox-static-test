@@ -4,7 +4,7 @@ This file serves as a persistent context log for AI assistants to understand the
 
 ## Project State
 - **Focus**: Building and distributing high-performance, statically linked `qbittorrent-nox` binaries.
-- **Current Milestone**: Harmonizing AI configurations and optimizing toolchain linking (LTO/mold).
+- **Current Milestone**: Unified `.agents/` + `AGENTS.md` architecture with bounded Phase 0–5 script auditing and LTO/`mold` toolchain optimization.
 
 ## Key Technical Decisions
 - **Toolchain**: Using `[OWNER]/musl-cross-make` which is dynamically linked and designed for LTO and the `mold` linker.
@@ -12,7 +12,16 @@ This file serves as a persistent context log for AI assistants to understand the
 - **Linker Logic**:
     - Build Script (`qbt-nox-static.bash`) uses `qbt_linker_mold=yes` to handle flag generation.
     - Raw Toolchain requires `-fuse-ld=mold`.
-- **Mindset**: "C-like" development—prioritize stability, explicit error handling, and minimal external dependencies.
+- **Mindset**: "C-like" development—prioritize stability, explicit error handling, modular progression, and minimal external dependencies.
+
+## Deliberate Decisions
+- **Removed speculative/redundant audit guards (`2871d59`)**: Do not re-add checks that re-validate invariants proven upstream or reject inputs `git`/`curl` already reject (extra `_git` ref character rules beyond leading `-`, whitespace/control chars, and globs/`\`, archive MIME/file-type checks, `"name"`-mode `.`/`-*` filters, `qbt_mcm_*`/`qbt_host_deps_repo` repo validation, remote patch recursion depth caps, `_nproc` validation, or idempotency guards on freshly extracted `_boost`/`_qtbase` trees).
+
+## Recent Changes (2026-12-05)
+- **Unified `.agents/` & `AGENTS.md` Configuration**:
+    - Aligned AI/agent customization layout with `[OWNER]/qbt-musl-cross-make`: canonical shared rules in `AGENTS.md`, repository-specific rules (`trigger: always_on`) in `.agents/rules/repo-context.md`, thin `@`-import wrapper in `CLAUDE.md`, streamlined `.github/copilot-instructions.md`, and `/audit` entrypoints in `.claude/commands/audit.md` and `.github/prompts/audit.prompt.md`.
+    - Added `.agents/skills/script-audit/SKILL.md` enforcing the bounded Phase 0–4 + gated Phase 5 script bug-audit workflow (`<base_ref>` git history triage into Prior fixes / Deliberate decisions / Changed since baseline, ranked Critical/High table with `Introduced by`, revert-first minimal fixes, `Pre-session: FAIL -> Fix: PASS` + Prior-fix verification, 1-line `changelog.md` + `MEMORY.md` deliberate-decision updates, and a hard <=15-line closing reply).
+    - Retired legacy `.cursorrules` and `.claude/agents/bash-expert.md`.
 
 ## Recent Changes (2026-11-28)
 - **v2.2.6 security & reliability audit** (`qbt-nox-static.bash`, `tests/unit_tests.bash`, `changelog.md`):
@@ -30,11 +39,7 @@ This file serves as a persistent context log for AI assistants to understand the
 - CI lint is `shellcheck --severity=warning` plus `shfmt -ci -sr -i 0`; optional checks such as SC2250 are not enforced. Debian/Ubuntu fixes (`-B${lib_dir}`, no `-fno-plt` for glibc) are validated by the 24-job Debian build matrix, not by the unit tests.
 
 ## Recent Changes (2026-04-25)
-- **AI Config Harmonization**:
-    - Updated `CLAUDE.md`, `.github/copilot-instructions.md`, and created `.cursorrules`.
-    - Stripped "fluffy personas" in favor of strict technical instructions.
-    - Synchronized OS/Arch detection logic and toolchain linking rules across all AI tools.
-- **Linker Clarifications**: Corrected the documentation to reflect that `gold` is disabled in the toolchain and that `mold` requires explicit activation via `-fuse-ld=mold`.
+- **Linker Clarifications**: Documented that `gold` is disabled in the toolchain and that `mold` requires explicit activation via `qbt_linker_mold=yes` (script) or `-fuse-ld=mold` (raw toolchain).
 
 ## Known Gotchas & Constraints
 - **I/O**: Never use `echo`; always use `printf '%s'` or `printf '%b'`.
