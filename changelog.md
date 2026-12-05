@@ -54,6 +54,10 @@ Final-state audit of `qbt-nox-static.bash` (`v2.2.6`) and `tests/unit_tests.bash
   passed on the CLI; non-numeric `-lt`/`-qtt` branches preserve numeric defaults; `_semantic_version` orders
   dash prereleases in pure Bash; `jq` validates JSON container types; and builders verify steps via
   `_post_command`/`_cmd`.
+- `_download_folder` `-cd <dir> bs` updated superproject `HEAD` while leaving submodules at old commits -> fetches with `--no-recurse-submodules` and runs `git submodule update` after `checkout -f` so `boost`, `libtorrent`, and `qttools` submodules match the target ref.
+- `_multi_arch` and `_zlib` omitted CMake cross-toolchain and LTO archiver flags for `zlib-ng` -> populates `multi_zlib` in `_multi_arch` and passes `"${multi_zlib[@]}"` to `cmake` in `_zlib`.
+- `_cache_dirs` switched `qbt_host_deps` release archives (`*-host-deps`) to `folder` mode and failed in `_git` -> keeps `*-host-deps` packages in `file` mode during `-cd` cache bootstrap and builds.
+- `_set_default_values` deleted `build-essential` and `build-base` when `qbt_host_deps=yes` on native builds -> scopes host compiler package deletion strictly to cross builds (`qbt_cross_name != "default"`).
 
 ### Unit Test Suite
 
@@ -61,7 +65,7 @@ Final-state audit of `qbt-nox-static.bash` (`v2.2.6`) and `tests/unit_tests.bash
   directly via its `${BASH_SOURCE[0]}` guard and enforces expected exit codes inside every output helper
   (`assert_pass_eq`, `assert_contains`, `assert_not_contains`, `assert_match`, `assert_fail_contains`,
   `assert_fail_not_contains`) in single invocations with real captured statuses.
-- **Self-contained 948-assertion offline suite**: 18 isolated sections cover OS/arch matrices, C++14–C++23
+- **Self-contained 951-assertion offline suite**: 18 isolated sections cover OS/arch matrices, C++14–C++23
   resolution, `_semantic_version`, `dpkg` `rc`-state and unprivileged dependency gating, symlink/path/repo/ref
   guards, escaped `.qbt_env` round-trips and key/value parity with `_print_env`, dry-run patch and cache
   download rollbacks, shallow branch updates,

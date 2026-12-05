@@ -511,7 +511,7 @@ _set_default_values() {
 			qbt_core_deps["mold"]="false"
 		fi
 
-		if [[ ${qbt_host_deps} == "yes" ]] || [[ ${qbt_with_qemu} == "yes" && ${qbt_cross_name} != "default" ]]; then
+		if [[ ${qbt_cross_name} != "default" ]] && [[ ${qbt_host_deps} == "yes" || ${qbt_with_qemu} == "yes" ]]; then
 			qbt_core_deps["file"]="false"
 			qbt_core_deps["fortify-headers"]="false"
 			qbt_core_deps["libc-dev"]="false"
@@ -548,7 +548,7 @@ _set_default_values() {
 			qbt_core_deps["mold"]="false"
 		fi
 
-		if [[ ${qbt_host_deps} == "yes" ]] || [[ ${qbt_with_qemu} == "yes" && ${qbt_cross_name} != "default" ]]; then
+		if [[ ${qbt_cross_name} != "default" ]] && [[ ${qbt_host_deps} == "yes" || ${qbt_with_qemu} == "yes" ]]; then
 			qbt_core_deps["libc6-dev"]="false"
 			qbt_core_deps["make"]="false"
 			qbt_core_deps["patch"]="false"
@@ -2577,7 +2577,7 @@ _cache_dirs() {
 
 	if [[ ${qbt_workflow_files} == "yes" && ${qbt_workflow_override[${app_name}]} == "no" ]]; then
 		source_default["${app_name}"]="file"
-	elif [[ ${qbt_cache_dir_options} == "bs" || -d ${qbt_dl_folder_path} ]]; then
+	elif [[ ! ${app_name} =~ -host-deps$ ]] && [[ ${qbt_cache_dir_options} == "bs" || -d ${qbt_dl_folder_path} ]]; then
 		source_default["${app_name}"]="folder"
 	fi
 
@@ -2719,14 +2719,19 @@ _download_folder() {
 		_pushd "${qbt_dl_folder_path}"
 
 		if _git_git ls-remote -qh --refs --exit-code -- "${github_url[${app_name}]}" "refs/heads/${github_tag[${app_name}]}" &> /dev/null; then
-			_cmd _git_git fetch --force --no-tags --depth=1 --recurse-submodules origin "refs/heads/${github_tag[${app_name}]}"
+			_cmd _git_git fetch --force --no-tags --depth=1 --no-recurse-submodules origin "refs/heads/${github_tag[${app_name}]}"
 			_cmd _git_git -c advice.detachedHead=false checkout -f -B "${github_tag[${app_name}]}" FETCH_HEAD
 		elif _git_git ls-remote -qt --refs --exit-code -- "${github_url[${app_name}]}" "refs/tags/${github_tag[${app_name}]}" &> /dev/null; then
-			_cmd _git_git fetch --force --no-tags --depth=1 --recurse-submodules origin "refs/tags/${github_tag[${app_name}]}:refs/tags/${github_tag[${app_name}]}"
+			_cmd _git_git fetch --force --no-tags --depth=1 --no-recurse-submodules origin "refs/tags/${github_tag[${app_name}]}:refs/tags/${github_tag[${app_name}]}"
 			_cmd _git_git -c advice.detachedHead=false checkout -f "refs/tags/${github_tag[${app_name}]}"
 		else
 			_popd
 			_error_tag "${app_name}" "Failed to find remote branch or tag ${github_tag[${app_name}]}"
+		fi
+		if [[ ${app_name} =~ qttools ]]; then
+			_cmd _git_git submodule update --force --recursive --init --remote --depth=1 --single-branch
+		else
+			_cmd _git_git submodule update --force --recursive --init --depth=1
 		fi
 		_popd
 	fi
@@ -3376,6 +3381,7 @@ _multi_arch() {
 
 				local cmake_toolchain=("${cmake_c_compiler}" "${cmake_cxx_compiler}" "${cmake_ar}" "${cmake_nm}" "${cmake_ranlib}")
 
+				multi_zlib=("${cmake_toolchain[@]}")              # ${multi_zlib[@]}
 				multi_libtorrent=("${cmake_toolchain[@]}")        # ${multi_libtorrent[@]}
 				multi_double_conversion=("${cmake_toolchain[@]}") # ${multi_double_conversion[@]}
 				multi_qtbase=("${cmake_toolchain[@]}")            # ${multi_qtbase[@]}
@@ -4491,6 +4497,7 @@ _zlib() {
 		if [[ ${qbt_build_tool} == "cmake" ]]; then
 			mkdir -p -- "${qbt_install_dir}/graphs/${app_name}/${app_version["${app_name}"]}"
 			cmake -Wno-dev -Wno-deprecated --graphviz="${qbt_install_dir}/graphs/${app_name}/${app_version["${app_name}"]}/dep-graph.dot" -G Ninja -B build \
+				"${multi_zlib[@]}" \
 				-D CMAKE_BUILD_TYPE="${qbt_cmake_build_type}" \
 				-D CMAKE_VERBOSE_MAKEFILE="${qbt_cmake_debug}" \
 				-D CMAKE_CXX_STANDARD="${qbt_standard}" \

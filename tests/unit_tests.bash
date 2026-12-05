@@ -710,6 +710,23 @@ printf '\n=== 3. Default Values, OS Info, Env Display & Build Directory Tests ==
 
 	(
 		load_lib "ubuntu" "resolute" "26.04" "amd64"
+		qbt_cross_name="default"
+		qbt_host_deps="yes"
+		_set_default_values
+		deb_hd_rc=$?
+		deb_hd_del="${qbt_deps_delete["build-essential"]:-}"
+		load_lib "alpine" "alpine" "3.21" "x86_64"
+		qbt_cross_name="default"
+		qbt_host_deps="yes"
+		_set_default_values
+		alp_hd_rc=$?
+		assert_pass_eq "native qbt_host_deps=yes keeps build-essential and build-base" "$((deb_hd_rc | alp_hd_rc))" ":" "${deb_hd_del}:${qbt_deps_delete["build-base"]:-}"
+		save_counts
+	)
+	load_counts
+
+	(
+		load_lib "ubuntu" "resolute" "26.04" "amd64"
 		qbt_cross_name="aarch64"
 		qbt_with_qemu="no"
 		_set_default_values icu > /dev/null
@@ -2091,6 +2108,17 @@ printf '\n=== 10. Module URL & Version Resolution (_set_module_urls) Tests ===\n
 		assert_eq "qtbase 6.1 matches v6.1.3-lts-lgpl (not v6.10.0 or beta)" "v6.1.3-lts-lgpl" "${github_tag[qtbase]}"
 		assert_eq "qtbase app_version strips -lts-lgpl" "6.1.3" "${app_version[qtbase]}"
 
+		# Classic zlib direct git tag discovery filters non-dotted/rc tags (prior fix 2bc163d)
+		qbt_zlib_type="zlib"
+		_git_git() {
+			case "${*}" in
+				*madler/zlib.git*) printf 'aaa\trefs/tags/v1.3\nbbb\trefs/tags/v1.3.2\nccc\trefs/tags/v1.3.3-rc1\nddd\trefs/tags/v1.3-backport\n' ;;
+				*) ;;
+			esac
+		}
+		_set_module_urls
+		assert_pass_eq "zlib filter picks dotted v1.3.2 and skips rc/non-dotted tags" "$?" "v1.3.2" "${github_tag[zlib]}"
+
 		# Libtorrent prerelease fallback when only prerelease tags exist (e.g. v2.1.0-rc1)
 		qbt_libtorrent_version="2.1"
 		_git_git() {
@@ -2985,6 +3013,51 @@ printf '\n=== 12. Download, Caching & Host Deps (_download, _cache_dirs, _downlo
 		_download_folder > /dev/null 2>&1
 		assert_pass_eq "_download_folder bs switches cached repo to tag v1.3.2" "$?" "v1" "$(< "${qbt_cache_dir}/zlib/ver.txt")"
 
+		# Verify -cd bs updates submodule working trees across tag upgrades (e.g. boost / libtorrent)
+		sub_up="${test_root}/upstream_submod_leaf"
+		super_up="${test_root}/upstream_submod_super"
+		git init -q "${sub_up}"
+		git -C "${sub_up}" config user.email "t@e"
+		git -C "${sub_up}" config user.name "T"
+		printf 'sub_v1\n' > "${sub_up}/sub.txt"
+		git -C "${sub_up}" add sub.txt
+		git -C "${sub_up}" commit -qm "sub1"
+		git -C "${sub_up}" branch -M master
+		git init -q "${super_up}"
+		git -C "${super_up}" config user.email "t@e"
+		git -C "${super_up}" config user.name "T"
+		git -C "${super_up}" -c protocol.file.allow=always submodule add -q "file://${sub_up}" submod
+		git -C "${super_up}" commit -qm "super1"
+		git -C "${super_up}" tag boost-1.87.0
+		printf 'sub_v2\n' > "${sub_up}/sub.txt"
+		git -C "${sub_up}" commit -am "sub2" -q
+		git -C "${super_up}/submod" -c protocol.file.allow=always pull -q origin master
+		git -C "${super_up}" add submod
+		git -C "${super_up}" commit -qm "super2"
+		git -C "${super_up}" tag boost-1.88.0
+		(
+			app_name="boost"
+			app_version[boost]="1.87.0"
+			github_tag[boost]="boost-1.87.0"
+			github_url[boost]="https://example.invalid/boost.git"
+			qbt_cache_dir_options="bs"
+			qbt_dl_folder_path="${qbt_cache_dir}/boost"
+			_git_git() {
+				local -a args=()
+				local a
+				for a in "${@}"; do
+					[[ ${a} == "https://example.invalid/boost.git" ]] && args+=("file://${super_up}") || args+=("${a}")
+				done
+				command git -c protocol.file.allow=always "${args[@]}"
+			}
+			_download_folder > /dev/null 2>&1 || exit 1
+			app_version[boost]="1.88.0"
+			github_tag[boost]="boost-1.88.0"
+			qbt_dl_folder_path="${qbt_cache_dir}/boost"
+			_download_folder > /dev/null 2>&1
+		)
+		assert_pass_eq "_download_folder bs updates submodule working trees to new tag" "$?" "sub_v2" "$(< "${qbt_cache_dir}/boost/submod/sub.txt")"
+
 		# Non-bs run copies from cache to install_dir (even when patches exist, cache dir preserved!)
 		mkdir -p -- "${qbt_install_dir}/patches/zlib/1.3.2"
 		printf 'dummy\n' > "${qbt_install_dir}/patches/zlib/1.3.2/patch"
@@ -3114,6 +3187,38 @@ printf '\n=== 12. Download, Caching & Host Deps (_download, _cache_dirs, _downlo
 			_qbt_host_deps > /dev/null 2>&1
 		)
 		assert_exit "_qbt_host_deps exits 1 on unsupported host arch s390x" 1 "$?"
+
+		# Real _download + _cache_dirs integration: qbt_host_deps=yes with -cd <dir> bs caches tarball without flipping to folder
+		(
+			load_lib "ubuntu" "resolute" "26.04" "amd64"
+			qbt_working_dir="${test_root}"
+			qbt_install_dir="${test_root}/hd_bs_install"
+			qbt_cache_dir="${test_root}/hd_bs_cache"
+			qbt_cache_dir_options="bs"
+			qbt_workflow_files="no"
+			qbt_host_deps="yes"
+			qbt_cross_name="aarch64"
+			qbt_skip_icu="yes"
+			qbt_host_deps_repo="userdocs/qbt-host-deps"
+			mkdir -p -- "${test_root}/hd_fake_pkg/host_deps/bin"
+			printf 'hd\n' > "${test_root}/hd_fake_pkg/host_deps/bin/qtpaths"
+			tar -czf "${test_root}/hd_fake.tar.xz" -C "${test_root}/hd_fake_pkg" "host_deps"
+			_curl() {
+				local out="" i=1
+				while ((i <= $#)); do
+					[[ ${!i} == "-o" ]] && {
+						((i++))
+						out="${!i}"
+					}
+					((i++))
+				done
+				mkdir -p -- "${out%/*}"
+				cp -f -- "${test_root}/hd_fake.tar.xz" "${out}"
+			}
+			_qbt_host_deps > /dev/null 2>&1
+		)
+		hd_bs_rc=$?
+		assert_pass_eq "_qbt_host_deps with -cd bs caches archive without _git error" "${hd_bs_rc}" "yes" "$([[ -s "${test_root}/hd_bs_cache/x86_64-host-deps.tar.xz" ]] && printf 'yes')"
 		save_counts
 	)
 	load_counts
@@ -3713,9 +3818,15 @@ printf '\n=== 16. Mocked Module Build Configuration & Command Tests (No Compilat
 		: > "${mlog}"
 		qbt_zlib_type="zlib-ng"
 		qbt_build_tool="cmake"
+		qbt_cross_name="riscv64"
+		qbt_cross_target="ubuntu"
+		qbt_cross_tool_dir="/usr/bin"
+		qbt_use_lto="yes"
+		_multi_arch > /dev/null
 		(cd "${wdir}" && _zlib > /dev/null)
 		m_rc=$?
 		log_txt="$(< "${mlog}")"
+		assert_contains "_zlib zlib-ng cross cmake passes cross C compiler and gcc-ar LTO wrapper" "${m_rc}" "${log_txt}" "-D CMAKE_C_COMPILER=/usr/bin/riscv64-linux-gnu-gcc -D CMAKE_CXX_COMPILER=/usr/bin/riscv64-linux-gnu-g++ -D CMAKE_AR=/usr/bin/riscv64-linux-gnu-gcc-ar"
 		assert_contains "_zlib zlib-ng cmake sets BUILD_SHARED_LIBS=OFF and ZLIB_COMPAT=ON" "${m_rc}" "${log_txt}" "-D BUILD_SHARED_LIBS=OFF -D ZLIB_COMPAT=ON -D WITH_GTEST=OFF"
 		assert_contains "_zlib zlib-ng cmake generates graph PNG via dot" "${m_rc}" "${log_txt}" "dot -Tpng -o ${qbt_install_dir}/completed/zlib-graph.png"
 
