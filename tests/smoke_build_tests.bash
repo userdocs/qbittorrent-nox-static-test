@@ -269,7 +269,7 @@ if [[ ${os_target} == "all" || ${os_target} == "alpine" ]]; then
 	alp_smoke_cid="qbt-smoke-alp-$$"
 	if docker run -d --rm --name "${alp_smoke_cid}" -v "${repo_root}:/repo:ro" -v "${test_root}/shim/git:/tmp/git-shim:ro" alpine:edge sleep 1800 > /dev/null; then
 		if run_step_logged "alpine container base tools & workspace staging" "${test_root}/alp_stage.log" \
-			docker exec "${alp_smoke_cid}" sh -c 'apk add --no-cache bash curl git binutils > /dev/null && cp -f /tmp/git-shim /usr/local/bin/git && chmod +x /usr/local/bin/git && mkdir -p /tmp/work && cp -f /repo/qbt-nox-static.bash /tmp/work/qbt-nox-static.bash && chmod +x /tmp/work/qbt-nox-static.bash && if [ -d /repo/patches ]; then cp -rf /repo/patches /tmp/work/patches; fi'; then
+			docker exec "${alp_smoke_cid}" sh -c 'sed -i "s|https://|http://|g" /etc/apk/repositories && apk add --no-cache bash curl git binutils > /dev/null && cp -f /tmp/git-shim /usr/local/bin/git && chmod +x /usr/local/bin/git && mkdir -p /tmp/work && cp -f /repo/qbt-nox-static.bash /tmp/work/qbt-nox-static.bash && chmod +x /tmp/work/qbt-nox-static.bash && if [ -d /repo/patches ]; then cp -rf /repo/patches /tmp/work/patches; fi'; then
 
 			alp_host_m="$(docker exec "${alp_smoke_cid}" uname -m)"
 			if resolve_arch_targets "${alp_host_m}"; then

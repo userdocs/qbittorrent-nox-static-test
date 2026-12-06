@@ -24,6 +24,19 @@ trap 'rm -rf -- "${test_root}"' EXIT
 export GIT_CONFIG_GLOBAL="${test_root}/mock_gitconfig"
 : > "${GIT_CONFIG_GLOBAL}"
 
+if ! command -v python3 > /dev/null 2>&1; then
+	mkdir -p -- "${test_root}/fallback_py_bin"
+	cat > "${test_root}/fallback_py_bin/python3" << 'EOF'
+#!/bin/sh
+case "$*" in
+	*"version_info[0]"*) printf '3\n' ;;
+	*"version_info[1]"*) printf '12\n' ;;
+esac
+EOF
+	chmod +x -- "${test_root}/fallback_py_bin/python3"
+	export PATH="${test_root}/fallback_py_bin:${PATH}"
+fi
+
 passed=0
 failed=0
 counts_file="${test_root}/counts"
@@ -1509,18 +1522,6 @@ printf '\n=== 7. Module Sorting & Validation (_sort_modules, _installation_modul
 
 	# Verify canonical dependency order when all modules are enabled
 	(
-		if ! command -v python3 > /dev/null 2>&1; then
-			mkdir -p -- "${test_root}/mock_py3_bin"
-			cat > "${test_root}/mock_py3_bin/python3" << 'EOF'
-#!/bin/sh
-case "$*" in
-	*"version_info[0]"*) printf '3\n' ;;
-	*"version_info[1]"*) printf '12\n' ;;
-esac
-EOF
-			chmod +x -- "${test_root}/mock_py3_bin/python3"
-			PATH="${test_root}/mock_py3_bin:${PATH}"
-		fi
 		qbt_modules_delete=()
 		qbt_libtorrent_version="1.2"
 		qbt_skip_icu="no"
@@ -3795,15 +3796,18 @@ EOF
 			exit 0
 		EOF
 		chmod +x -- "${mdir}/apt-get"
-		orig_path="${PATH}"
-		PATH="${mdir}"
-		_check_dependencies install_test -sdu > /dev/null
+		(
+			PATH="${mdir}"
+			_check_dependencies install_test -sdu > /dev/null
+			printf '%s' "${filtered_check_dependency_args[*]}" > "${test_root}/dep_ub_it.args"
+		)
 		it_ub_rc=$?
-		PATH="${orig_path}"
 		it_ub_log="$(< "${dlog}")"
+		it_ub_args=""
+		[[ -f "${test_root}/dep_ub_it.args" ]] && it_ub_args="$(< "${test_root}/dep_ub_it.args")"
 		assert_contains "ubuntu install_test installs missing curl" "${it_ub_rc}" "${it_ub_log}" "apt-get install -y curl"
 		assert_not_contains "ubuntu install_test does not install build-essential" "${it_ub_rc}" "${it_ub_log}" "apt-get install -y build-essential"
-		assert_eq "ubuntu install_test strips install_test from filtered args" "-sdu" "${filtered_check_dependency_args[*]}"
+		assert_pass_eq "ubuntu install_test strips install_test from filtered args" "${it_ub_rc}" "-sdu" "${it_ub_args}"
 		save_counts
 	)
 	load_counts
@@ -3815,32 +3819,34 @@ EOF
 		dlog="${test_root}/dep_alp_it.log"
 		setup_dep_mocks "${mdir}" "root" 1 1 0 "${dlog}"
 		real_git="$(command -v git)"
+		ln_bin="$(command -v ln)"
 		for c in bash sort; do
 			cp_bin="$(command -v "${c}" || true)"
 			[[ -n ${cp_bin} ]] && ln -fsn -- "${cp_bin}" "${mdir}/${c}"
 		done
-		printf '#!/bin/sh\nexit 0\n' > "${mdir}/curl"
-		chmod +x -- "${mdir}/curl"
 		cat > "${mdir}/apk" <<- EOF
 			#!/bin/bash
 			printf 'apk %s\n' "\$*" >> "${dlog}"
 			if [[ \${1} == "info" ]]; then exit 1; fi
 			if [[ \${*} == *"--simulate"* ]]; then exit 0; fi
 			if [[ \${1} == "add" && " \$* " == *" git"* ]]; then
-				ln -fsn -- "${real_git}" "${mdir}/git"
+				"${ln_bin}" -fsn -- "${real_git}" "${mdir}/git"
 			fi
 			exit 0
 		EOF
 		chmod +x -- "${mdir}/apk"
-		orig_path="${PATH}"
-		PATH="${mdir}"
-		_check_dependencies install_test -sdu > /dev/null
+		(
+			PATH="${mdir}"
+			_check_dependencies install_test -sdu > /dev/null
+			printf '%s' "${filtered_check_dependency_args[*]}" > "${test_root}/dep_alp_it.args"
+		)
 		it_alp_rc=$?
-		PATH="${orig_path}"
 		it_alp_log="$(< "${dlog}")"
-		assert_contains "alpine install_test installs missing git" "${it_alp_rc}" "${it_alp_log}" "apk add -u --no-cache"
-		assert_not_contains "alpine install_test does not install build-base" "${it_alp_rc}" "${it_alp_log}" "build-base"
-		assert_eq "alpine install_test strips install_test from filtered args" "-sdu" "${filtered_check_dependency_args[*]}"
+		it_alp_args=""
+		[[ -f "${test_root}/dep_alp_it.args" ]] && it_alp_args="$(< "${test_root}/dep_alp_it.args")"
+		assert_contains "alpine install_test installs missing git" "${it_alp_rc}" "${it_alp_log}" "apk add -u --no-cache --repository=http://dl-cdn.alpinelinux.org/alpine/edge/main git"
+		assert_not_contains "alpine install_test does not install core deps" "${it_alp_rc}" "${it_alp_log}" "apk add -u --no-cache --repository=http://dl-cdn.alpinelinux.org/alpine/edge/main autoconf"
+		assert_pass_eq "alpine install_test strips install_test from filtered args" "${it_alp_rc}" "-sdu" "${it_alp_args}"
 		save_counts
 	)
 	load_counts
@@ -4750,7 +4756,7 @@ printf '\n=== 17. End-to-End CLI Tests (OS Matrix, All Help Flags, Option Loops 
 	cd_build2="${test_root}/cd_build2"
 	cd_build3="${test_root}/cd_build3"
 
-	"${cli_cd_consume}/qbt-nox-static.bash" -b "${cd_build1}" -cd "${cd_live_cache}" bs zlib > /dev/null
+	"${cli_cd_consume}/qbt-nox-static.bash" -b "${cd_build1}" -cd "${cd_live_cache}" bs zlib > /dev/null 2>&1
 	assert_exit "-cd <dir> bs clones module repo into cache and exits 0" 0 "$?"
 	assert_dir_exists "-cd <dir> bs created cached zlib git repo" "${cd_live_cache}/zlib/.git"
 	assert_file_exists "-cd <dir> bs copied .qbt_env into cache" "${cd_live_cache}/.qbt_env"

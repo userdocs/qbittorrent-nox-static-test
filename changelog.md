@@ -59,17 +59,11 @@ Final-state audit of `qbt-nox-static.bash` (`v2.2.6`) and `tests/unit_tests.bash
 - `_cache_dirs` switched `qbt_host_deps` release archives (`*-host-deps`) to `folder` mode and failed in `_git` -> keeps `*-host-deps` packages in `file` mode during `-cd` cache bootstrap and builds.
 - `_set_default_values` deleted `build-essential` and `build-base` when `qbt_host_deps=yes` on native builds -> scopes host compiler package deletion strictly to cross builds (`qbt_cross_name != "default"`).
 
-### Unit Test Suite
+### Unit, Live `-sdu` & Smoke Build Suites
 
-- **Direct sourcing & non-vacuous assertions**: `tests/unit_tests.bash` sources `qbt-nox-static.bash`
-  directly via its `${BASH_SOURCE[0]}` guard and enforces expected exit codes inside every output helper
-  (`assert_pass_eq`, `assert_contains`, `assert_not_contains`, `assert_match`, `assert_fail_contains`,
-  `assert_fail_not_contains`) in single invocations with real captured statuses.
-- **Self-contained 951-assertion offline suite**: 18 isolated sections cover OS/arch matrices, C++14–C++23
-  resolution, `_semantic_version`, `dpkg` `rc`-state and unprivileged dependency gating, symlink/path/repo/ref
-  guards, escaped `.qbt_env` round-trips and key/value parity with `_print_env`, dry-run patch and cache
-  download rollbacks, shallow branch updates,
-  all 24 mocked module builds, `bash -ec`/`bash -eu` sourcing invariants, and CLI/help contracts.
+- **Direct sourcing & non-vacuous assertions**: `tests/unit_tests.bash` sources `qbt-nox-static.bash` directly via its `${BASH_SOURCE[0]}` guard and enforces expected exit codes inside every output helper (`assert_pass_eq`, `assert_contains`, `assert_not_contains`, `assert_match`, `assert_fail_contains`, `assert_fail_not_contains`) in single invocations with real captured statuses.
+- **Self-contained 975-assertion offline suite (+ Alpine BusyBox CI)**: 18 isolated sections run on both Ubuntu (`975` assertions) and minimal `alpine:edge` BusyBox userland without `coreutils` (`974` assertions) in `ci-unit-tests.yml`, covering OS/arch matrices, C++14–C++23 resolution, `_semantic_version`, `dpkg` `rc`-state, `install_test`, and unprivileged dependency gating, symlink/path/repo/ref guards, escaped `.qbt_env` round-trips and key/value parity with `_print_env`, dry-run patch and `-cd <dir>` cache consumption/drift/rollback lifecycles, shallow branch updates, all 24 mocked module builds, `bash -ec`/`bash -eu` sourcing invariants, and CLI/help/`ctest` contracts.
+- **Live `-sdu` tag/URL verifier & 1-module container smoke builds**: `tests/live_sdu_tests.bash` (`ci-live-sdu.yml`, path-scoped + weekly schedule) validates real `-sdu` tag/version resolution across Ubuntu (`11` modules) and Alpine (`10` modules) and HTTP-probes all `37` unique archive, `qbt-workflow-files`, toolchain, and `qbt-host-deps` URLs; `tests/smoke_build_tests.bash` (`ci-smoke-build.yml`) verifies end-to-end `bootstrap_deps`, `-bs-a`, `-cd` cache builds, native `-si` `zlib`, and cross `-ma` `zlib`/`zlib-ng` (`mold` + LTO + CMake/Ninja/Graphviz) ELF `Machine:` and `.gnu.lto_` outputs in ephemeral `alpine:edge` and `ubuntu:resolute` containers.
 
 ### v2.2.5 - 23/04/2026
 

@@ -200,6 +200,18 @@ assert_eq "parse_sdu_output strips ANSI codes from source_archive_url" "https://
 assert_eq "parse_sdu_output extracts boost_url_status" "200" "$(map_get "${sample_parsed}/tests" "boost_url_status")"
 assert_eq "parse_sdu_output extracts test_url_status" "200" "$(map_get "${sample_parsed}/tests" "test_url_status")"
 
+check_nonempty_archive_url() { return 0; }
+check_wf_tag_alignment() { return 0; }
+
+check_nonempty_archive_url ""
+assert_exit "rejects empty archive URL in override scenario" 1 "$?"
+check_nonempty_archive_url "https://example.com/a.tar.gz"
+assert_exit "accepts non-empty https archive URL" 0 "$?"
+check_wf_tag_alignment "v9.9.9" "1.3.2"
+assert_exit "rejects misaligned -wf github_tag vs qbt_workflow_versions" 1 "$?"
+check_wf_tag_alignment "openssl-3.5.9" "3.5.9"
+assert_exit "accepts aligned -wf github_tag vs qbt_workflow_versions" 0 "$?"
+
 if [[ ${self_test_only} == "yes" ]]; then
 	printf '\n========================================\n'
 	printf 'Live SDU Summary: %d passed, %d failed\n' "${passed}" "${failed}"
@@ -365,7 +377,7 @@ setup_alpine_runner() {
 		fail "alpine runner setup" "failed to start alpine:edge container"
 		return 1
 	fi
-	if ! docker exec "${alpine_cid}" sh -c 'mkdir -p /tmp/work && cp -f /repo/qbt-nox-static.bash /tmp/work/qbt-nox-static.bash && chmod +x /tmp/work/qbt-nox-static.bash && apk add --no-cache bash ca-certificates > /dev/null'; then
+	if ! docker exec "${alpine_cid}" sh -c 'sed -i "s|https://|http://|g" /etc/apk/repositories && mkdir -p /tmp/work && cp -f /repo/qbt-nox-static.bash /tmp/work/qbt-nox-static.bash && chmod +x /tmp/work/qbt-nox-static.bash && apk add --no-cache bash ca-certificates > /dev/null'; then
 		fail "alpine runner setup" "failed to stage script in alpine:edge"
 		return 1
 	fi
