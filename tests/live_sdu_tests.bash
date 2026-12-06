@@ -220,11 +220,37 @@ if [[ -r /etc/os-release ]]; then
 	host_ver="$(. /etc/os-release && printf '%s' "${VERSION_ID:-}")"
 fi
 
+install_git_tls_retry_shim() {
+	local dest_bin="${1}" real_git="${2}"
+	cat > "${dest_bin}" <<- EOF
+		#!/bin/bash
+		attempt=1
+		while ((attempt <= 4)); do
+			err_file="\$(mktemp)"
+			"${real_git}" "\$@" 2> "\${err_file}"
+			rc=\$?
+			err_txt="\$(< "\${err_file}")"
+			rm -f -- "\${err_file}"
+			if ((rc == 128)) && [[ \${err_txt} != *"404"* && (\${err_txt} == *"TLS"* || \${err_txt} == *"SSL"* || \${err_txt} == *"Recv failure"* || \${err_txt} == *"gnutls"* || \${err_txt} == *"500"* || \${err_txt} == *"502"* || \${err_txt} == *"503"* || \${err_txt} == *"504"* || \${err_txt} == *"429"* || \${err_txt} == *"timed out"* || \${err_txt} == *"reset by peer"*) ]]; then
+				if ((attempt < 4)); then
+					sleep "\$((attempt * 2))"
+					((attempt++))
+					continue
+				fi
+			fi
+			[[ -n \${err_txt} ]] && printf '%s\n' "\${err_txt}" >&2
+			exit "\${rc}"
+		done
+	EOF
+	chmod +x -- "${dest_bin}"
+}
+
 setup_ubuntu_runner() {
 	if [[ (${host_os_id} == "ubuntu" && ${host_codename} == "resolute") || (${host_os_id} == "debian" && ${host_codename} == "trixie") ]]; then
 		if command -v curl > /dev/null 2>&1 && command -v git > /dev/null 2>&1 && { [[ $(id -u) -eq 0 ]] || sudo -n true > /dev/null 2>&1; }; then
 			ubuntu_mode="native"
-			mkdir -p -- "${test_root}/ubuntu_work"
+			mkdir -p -- "${test_root}/ubuntu_work" "${test_root}/ubuntu_bin"
+			install_git_tls_retry_shim "${test_root}/ubuntu_bin/git" "$(command -v git)"
 			cp -f -- "${target_script}" "${test_root}/ubuntu_work/qbt-nox-static.bash"
 			chmod +x -- "${test_root}/ubuntu_work/qbt-nox-static.bash"
 			return 0
@@ -236,17 +262,42 @@ setup_ubuntu_runner() {
 		return 1
 	fi
 
+	mkdir -p -- "${test_root}/shim"
+	install_git_tls_retry_shim "${test_root}/shim/git" "/usr/bin/git"
+
 	ubuntu_cid="qbt-live-sdu-ub-$$"
-	if ! docker run -d --rm --name "${ubuntu_cid}" -e DEBIAN_FRONTEND=noninteractive -v "${repo_root}:/repo:ro" ubuntu:resolute sleep 600 > /dev/null; then
+	if ! docker run -d --rm --name "${ubuntu_cid}" -e DEBIAN_FRONTEND=noninteractive -v "${repo_root}:/repo:ro" -v "${test_root}/shim/git:/usr/local/bin/git:ro" ubuntu:resolute sleep 600 > /dev/null; then
 		ubuntu_cid=""
 		fail "ubuntu runner setup" "failed to start ubuntu:resolute container"
 		return 1
 	fi
-	if ! docker exec "${ubuntu_cid}" sh -c 'mkdir -p /tmp/work && cp -f /repo/qbt-nox-static.bash /tmp/work/qbt-nox-static.bash && chmod +x /tmp/work/qbt-nox-static.bash && apt-get update > /dev/null && apt-get install -y --no-install-recommends ca-certificates curl git jq > /dev/null'; then
+	if ! docker exec "${ubuntu_cid}" sh -c 'printf "Acquire::Retries \"3\";\nAcquire::http::Pipeline-Depth \"0\";\nAcquire::http::No-Cache \"true\";\nAcquire::BrokenProxy \"true\";\n" > /etc/apt/apt.conf.d/99-resilience && mkdir -p /tmp/work && cp -f /repo/qbt-nox-static.bash /tmp/work/qbt-nox-static.bash && chmod +x /tmp/work/qbt-nox-static.bash && apt-get update > /dev/null && apt-get install -y --no-install-recommends ca-certificates curl git jq > /dev/null'; then
 		fail "ubuntu runner setup" "failed to bootstrap curl/git/jq in ubuntu:resolute"
 		return 1
 	fi
 	return 0
+}
+
+has_empty_tag_entry() {
+	local raw_file="${1}" in_tag=0 line trimmed
+	while IFS= read -r line || [[ -n ${line} ]]; do
+		line="${line%$'\r'}"
+		trimmed="${line#"${line%%[![:space:]]*}"}"
+		trimmed="${trimmed%"${trimmed##*[![:space:]]}"}"
+		[[ -n ${trimmed} ]] || continue
+		if [[ ${trimmed} != *":"* ]]; then
+			if [[ ${trimmed} == "github_tag" || ${trimmed} == *" github_tag" ]]; then
+				in_tag=1
+			else
+				in_tag=0
+			fi
+			continue
+		fi
+		if ((in_tag == 1)) && [[ ${trimmed} =~ ^[a-zA-Z0-9_-]+:$ ]]; then
+			return 0
+		fi
+	done < <(sed $'s/\e\\[[0-9;]*m//g' "${raw_file}")
+	return 1
 }
 
 run_ubuntu_sdu() {
@@ -262,25 +313,39 @@ run_ubuntu_sdu() {
 		shift
 	done
 
-	if [[ ${ubuntu_mode} == "native" ]]; then
-		(
-			cd "${test_root}/ubuntu_work" || exit 1
-			env "${env_args[@]}" bash "${test_root}/ubuntu_work/qbt-nox-static.bash" "${cmd_args[@]}"
-		) > "${out_file}" 2>&1
-	else
-		local -a docker_env=()
-		local kv
-		for kv in "${env_args[@]}"; do
-			docker_env+=("-e" "${kv}")
-		done
-		docker exec -w /tmp/work "${docker_env[@]}" "${ubuntu_cid}" bash /tmp/work/qbt-nox-static.bash "${cmd_args[@]}" > "${out_file}" 2>&1
-	fi
+	local attempt=1 rc=1
+	while ((attempt <= 2)); do
+		if [[ ${ubuntu_mode} == "native" ]]; then
+			(
+				cd "${test_root}/ubuntu_work" || exit 1
+				PATH="${test_root}/ubuntu_bin:${PATH}" env "${env_args[@]}" bash "${test_root}/ubuntu_work/qbt-nox-static.bash" "${cmd_args[@]}"
+			) > "${out_file}" 2>&1
+			rc=$?
+		else
+			local -a docker_env=()
+			local kv
+			for kv in "${env_args[@]}"; do
+				docker_env+=("-e" "${kv}")
+			done
+			docker exec -w /tmp/work "${docker_env[@]}" "${ubuntu_cid}" bash /tmp/work/qbt-nox-static.bash "${cmd_args[@]}" > "${out_file}" 2>&1
+			rc=$?
+		fi
+		if ((rc == 0)) && ! has_empty_tag_entry "${out_file}"; then
+			return 0
+		fi
+		((attempt < 2)) && sleep 2
+		((attempt++))
+	done
+	return "${rc}"
 }
 
 setup_alpine_runner() {
 	if [[ ${host_os_id} == "alpine" ]] && command -v apk > /dev/null 2>&1 && [[ "$(apk version -t "${host_ver%_*}" "3.18")" != "<" ]]; then
 		alpine_cid=""
-		mkdir -p -- "${test_root}/alpine_work"
+		mkdir -p -- "${test_root}/alpine_work" "${test_root}/alpine_bin"
+		if command -v git > /dev/null 2>&1; then
+			install_git_tls_retry_shim "${test_root}/alpine_bin/git" "$(command -v git)"
+		fi
 		cp -f -- "${target_script}" "${test_root}/alpine_work/qbt-nox-static.bash"
 		chmod +x -- "${test_root}/alpine_work/qbt-nox-static.bash"
 		return 0
@@ -291,8 +356,11 @@ setup_alpine_runner() {
 		return 1
 	fi
 
+	mkdir -p -- "${test_root}/alp_shim"
+	install_git_tls_retry_shim "${test_root}/alp_shim/git" "/usr/bin/git"
+
 	alpine_cid="qbt-live-sdu-alp-$$"
-	if ! docker run -d --rm --name "${alpine_cid}" -v "${repo_root}:/repo:ro" alpine:edge sleep 600 > /dev/null; then
+	if ! docker run -d --rm --name "${alpine_cid}" -v "${repo_root}:/repo:ro" -v "${test_root}/alp_shim/git:/tmp/git-shim:ro" alpine:edge sleep 600 > /dev/null; then
 		alpine_cid=""
 		fail "alpine runner setup" "failed to start alpine:edge container"
 		return 1
@@ -307,14 +375,26 @@ setup_alpine_runner() {
 run_alpine_sdu() {
 	local out_file="${1}"
 	shift
-	if [[ -z ${alpine_cid} ]]; then
-		(
-			cd "${test_root}/alpine_work" || exit 1
-			bash "${test_root}/alpine_work/qbt-nox-static.bash" "$@"
-		) > "${out_file}" 2>&1
-	else
-		docker exec -w /tmp/work "${alpine_cid}" bash /tmp/work/qbt-nox-static.bash "$@" > "${out_file}" 2>&1
-	fi
+	local attempt=1 rc=1
+	while ((attempt <= 2)); do
+		if [[ -z ${alpine_cid} ]]; then
+			(
+				cd "${test_root}/alpine_work" || exit 1
+				PATH="${test_root}/alpine_bin:${PATH}" bash "${test_root}/alpine_work/qbt-nox-static.bash" "$@"
+			) > "${out_file}" 2>&1
+			rc=$?
+		else
+			# Note: do NOT put /tmp/git-shim on PATH before install_test runs so install_test genuinely installs /usr/bin/git via apk first!
+			docker exec -w /tmp/work "${alpine_cid}" sh -c 'bash /tmp/work/qbt-nox-static.bash install_test -h > /dev/null && cp -f /tmp/git-shim /usr/local/bin/git && chmod +x /usr/local/bin/git && bash /tmp/work/qbt-nox-static.bash "$@"' _ "$@" > "${out_file}" 2>&1
+			rc=$?
+		fi
+		if ((rc == 0)) && ! has_empty_tag_entry "${out_file}"; then
+			return 0
+		fi
+		((attempt < 2)) && sleep 2
+		((attempt++))
+	done
+	return "${rc}"
 }
 
 verify_module_invariants() {
@@ -461,12 +541,12 @@ if [[ ${os_target} == "all" || ${os_target} == "ubuntu" ]]; then
 			fi
 		done
 
-		# 2e. OpenSSL LTS (-ot lts) and Master branch (-m) overrides
+		# 2e. OpenSSL LTS (-ot lts) and Master branch (-m) overrides (combined with -wf to avoid redundant Savannah hammering while testing qbt_workflow_override)
 		raw_lts="${test_root}/ub_ot_lts.raw"
 		dir_lts="${test_root}/ub_ot_lts"
-		run_ubuntu_sdu "${raw_lts}" -ot lts -sdu
+		run_ubuntu_sdu "${raw_lts}" -wf -ot lts -sdu
 		rc_lts=$?
-		assert_exit "ubuntu -ot lts -sdu exits 0" 0 "${rc_lts}"
+		assert_exit "ubuntu -wf -ot lts -sdu exits 0" 0 "${rc_lts}"
 		if ((rc_lts == 0)) && parse_sdu_output "${raw_lts}" "${dir_lts}"; then
 			assert_match "-ot lts resolves openssl-3.5.* tag" "$(map_get "${dir_lts}/github_tag" "openssl")" '^openssl-3\.5\.[0-9]+'
 			assert_eq "-ot lts sets source_default[openssl]=file" "file" "$(map_get "${dir_lts}/source_default" "openssl")"
@@ -477,9 +557,9 @@ if [[ ${os_target} == "all" || ${os_target} == "ubuntu" ]]; then
 
 		raw_master="${test_root}/ub_master.raw"
 		dir_master="${test_root}/ub_master"
-		run_ubuntu_sdu "${raw_master}" -m -sdu
+		run_ubuntu_sdu "${raw_master}" -wf -m -sdu
 		rc_master=$?
-		assert_exit "ubuntu -m -sdu exits 0" 0 "${rc_master}"
+		assert_exit "ubuntu -wf -m -sdu exits 0" 0 "${rc_master}"
 		if ((rc_master == 0)) && parse_sdu_output "${raw_master}" "${dir_master}"; then
 			assert_eq "-m sets libtorrent tag RC_2_1" "RC_2_1" "$(map_get "${dir_master}/github_tag" "libtorrent")"
 			assert_eq "-m sets qbittorrent tag master" "master" "$(map_get "${dir_master}/github_tag" "qbittorrent")"
@@ -534,29 +614,60 @@ else
 fi
 
 probe_url() {
-	local target_url="${1}" code=""
-	if command -v curl > /dev/null 2>&1; then
-		code="$(curl -sSLI --retry 3 --retry-delay 2 --max-time 30 -o /dev/null -w '%{http_code}' -- "${target_url}" 2> /dev/null || true)"
-		if [[ ${code} == "403" || ${code} == "405" || ${code} == "000" ]]; then
-			code="$(curl -sSL --retry 2 --retry-delay 2 --max-time 30 -r 0-0 -o /dev/null -w '%{http_code}' -- "${target_url}" 2> /dev/null || true)"
+	local target_url="${1}" code="" attempt=1 hdr_file
+	while ((attempt <= 4)); do
+		if command -v curl > /dev/null 2>&1; then
+			code="$(curl -sSLI --retry 2 --retry-all-errors --connect-timeout 10 --max-time 20 -o /dev/null -w '%{http_code}' -- "${target_url}" 2> /dev/null || true)"
+			if [[ ${code} != "200" ]]; then
+				hdr_file="$(mktemp "${test_root}/hdr.XXXXXX")"
+				curl -sSL --connect-timeout 10 --max-time 20 -r 0-0 -D "${hdr_file}" -- "${target_url}" 2> /dev/null | head -c 1 > /dev/null
+				code="$(awk '/^HTTP\//{c=$2} END{print c}' "${hdr_file}")"
+				rm -f -- "${hdr_file}"
+			fi
+		elif [[ -n ${ubuntu_cid} ]]; then
+			code="$(docker exec "${ubuntu_cid}" curl -sSLI --retry 2 --retry-all-errors --connect-timeout 10 --max-time 20 -o /dev/null -w '%{http_code}' -- "${target_url}" 2> /dev/null || true)"
+		elif [[ -n ${alpine_cid} ]]; then
+			code="$(docker exec "${alpine_cid}" curl -sSLI --retry 2 --retry-all-errors --connect-timeout 10 --max-time 20 -o /dev/null -w '%{http_code}' -- "${target_url}" 2> /dev/null || true)"
 		fi
-	elif [[ -n ${ubuntu_cid} ]]; then
-		code="$(docker exec "${ubuntu_cid}" curl -sSLI --retry 3 --retry-delay 2 --max-time 30 -o /dev/null -w '%{http_code}' -- "${target_url}" 2> /dev/null || true)"
-	elif [[ -n ${alpine_cid} ]]; then
-		code="$(docker exec "${alpine_cid}" curl -sSLI --retry 3 --retry-delay 2 --max-time 30 -o /dev/null -w '%{http_code}' -- "${target_url}" 2> /dev/null || true)"
-	fi
+		if [[ ${code} == "200" || ${code} == "206" || ${code} == "404" ]]; then
+			break
+		fi
+		((attempt < 4)) && sleep 1
+		((attempt++))
+	done
 	printf '%s' "${code}"
 }
 
-while IFS= read -r live_url; do
+probe_results_dir="${test_root}/probe_results"
+mkdir -p -- "${probe_results_dir}"
+mapfile -t sorted_urls < <(printf '%s\n' "${!active_urls[@]}" | sort)
+
+running_jobs=0
+for idx in "${!sorted_urls[@]}"; do
+	live_url="${sorted_urls[${idx}]}"
 	[[ -n ${live_url} ]] || continue
-	http_status="$(probe_url "${live_url}")"
+	(
+		printf '%s\n' "$(probe_url "${live_url}")" > "${probe_results_dir}/${idx}.code"
+	) &
+	((running_jobs++))
+	if ((running_jobs >= 6)); then
+		wait
+		running_jobs=0
+	fi
+done
+wait
+
+for idx in "${!sorted_urls[@]}"; do
+	live_url="${sorted_urls[${idx}]}"
+	[[ -n ${live_url} ]] || continue
+	http_status=""
+	[[ -f "${probe_results_dir}/${idx}.code" ]] && http_status="$(< "${probe_results_dir}/${idx}.code")"
 	if [[ ${http_status} == "200" || ${http_status} == "206" ]]; then
 		pass "HTTP ${http_status}: ${live_url}"
 	else
 		fail "HTTP reachability ${live_url}" "expected 200/206, got '${http_status}'"
 	fi
-done < <(printf '%s\n' "${!active_urls[@]}" | sort)
+done
 
 printf '\n========================================\n'
 printf 'Live SDU Summary: %d passed, %d failed\n' "${passed}" "${failed}"
