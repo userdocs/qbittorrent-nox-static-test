@@ -5,7 +5,7 @@
 # Alpine cross-compilation (musl-cross-make + mold + LTO + CMake/Ninja/Graphviz),
 # and Ubuntu Resolute native (-si) + cross (-wf zlib-ng) builds.
 #
-# shellcheck disable=SC2030,SC2031
+# shellcheck disable=SC2030,SC2031,SC2317,SC2329
 
 set -o pipefail
 

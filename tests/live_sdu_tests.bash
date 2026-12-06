@@ -4,7 +4,7 @@
 # Exercises real upstream git ls-remote tag discovery, qbt-workflow-files JSON resolution,
 # Alpine install_test + -sdu, and HTTP reachability of resolved source/workflow/toolchain/host-deps URLs.
 #
-# shellcheck disable=SC2030,SC2031
+# shellcheck disable=SC2030,SC2031,SC2317,SC2329
 
 set -o pipefail
 
@@ -200,8 +200,27 @@ assert_eq "parse_sdu_output strips ANSI codes from source_archive_url" "https://
 assert_eq "parse_sdu_output extracts boost_url_status" "200" "$(map_get "${sample_parsed}/tests" "boost_url_status")"
 assert_eq "parse_sdu_output extracts test_url_status" "200" "$(map_get "${sample_parsed}/tests" "test_url_status")"
 
-check_nonempty_archive_url() { return 0; }
-check_wf_tag_alignment() { return 0; }
+check_nonempty_archive_url() {
+	local url="${1}"
+	[[ -n ${url} && ${url} == https://* ]]
+}
+
+check_wf_tag_alignment() {
+	local gtag="${1}" wf_ver="${2}"
+	[[ -n ${gtag} && -n ${wf_ver} && ${gtag} == *"${wf_ver}" ]]
+}
+
+record_active_url() {
+	local label="${1}" url="${2}"
+	if check_nonempty_archive_url "${url}"; then
+		active_urls["${url}"]=1
+		pass "${label}: recorded active archive URL"
+		return 0
+	else
+		fail "${label}: active archive URL" "expected https:// URL, got '${url}'"
+		return 1
+	fi
+}
 
 check_nonempty_archive_url ""
 assert_exit "rejects empty archive URL in override scenario" 1 "$?"
@@ -489,10 +508,11 @@ if [[ ${os_target} == "all" || ${os_target} == "ubuntu" ]]; then
 			verify_module_invariants "ubuntu -wf" "${dir_wf}" "workflow" "${ubuntu_mods[@]}"
 			for wf_mod in "${ubuntu_mods[@]}"; do
 				wf_val="$(map_get "${dir_wf}/qbt_workflow_versions" "${wf_mod}")"
-				if [[ -n ${wf_val} ]]; then
-					pass "ubuntu -wf populates qbt_workflow_versions[${wf_mod}]=${wf_val}"
+				wf_gtag="$(map_get "${dir_wf}/github_tag" "${wf_mod}")"
+				if check_wf_tag_alignment "${wf_gtag}" "${wf_val}"; then
+					pass "ubuntu -wf aligns qbt_workflow_versions[${wf_mod}]=${wf_val} with tag=${wf_gtag}"
 				else
-					fail "ubuntu -wf qbt_workflow_versions[${wf_mod}]" "empty"
+					fail "ubuntu -wf qbt_workflow_versions[${wf_mod}] alignment" "version='${wf_val}' tag='${wf_gtag}'"
 				fi
 			done
 		else
@@ -509,7 +529,7 @@ if [[ ${os_target} == "all" || ${os_target} == "ubuntu" ]]; then
 			assert_eq "zlib-ng github_url" "https://github.com/zlib-ng/zlib-ng.git" "$(map_get "${dir_zng}/github_url" "zlib")"
 			assert_eq "zlib-ng default tag is develop" "develop" "$(map_get "${dir_zng}/github_tag" "zlib")"
 			assert_match "zlib-ng parses clean X.Y.Z from zlib.h.in" "$(map_get "${dir_zng}/app_version" "zlib")" '^[0-9]+\.[0-9]+\.[0-9]+$'
-			active_urls["$(map_get "${dir_zng}/source_archive_url" "zlib")"]=1
+			record_active_url "zlib-ng source" "$(map_get "${dir_zng}/source_archive_url" "zlib")"
 		else
 			fail "ubuntu zlib-ng -sdu parse" "failed to parse output"
 		fi
@@ -521,7 +541,7 @@ if [[ ${os_target} == "all" || ${os_target} == "ubuntu" ]]; then
 		assert_exit "ubuntu qbt_zlib_type=zlib-ng -wf -sdu exits 0" 0 "${rc_zng_wf}"
 		if ((rc_zng_wf == 0)) && parse_sdu_output "${raw_zng_wf}" "${dir_zng_wf}"; then
 			assert_eq "zlib-ng -wf archive URL" "https://github.com/userdocs/qbt-workflow-files/releases/latest/download/zlib-ng.tar.xz" "$(map_get "${dir_zng_wf}/qbt_workflow_archive_url" "zlib")"
-			active_urls["$(map_get "${dir_zng_wf}/qbt_workflow_archive_url" "zlib")"]=1
+			record_active_url "zlib-ng -wf" "$(map_get "${dir_zng_wf}/qbt_workflow_archive_url" "zlib")"
 		else
 			fail "ubuntu zlib-ng -wf -sdu parse" "failed to parse output"
 		fi
@@ -535,7 +555,7 @@ if [[ ${os_target} == "all" || ${os_target} == "ubuntu" ]]; then
 			assert_exit "ubuntu libtorrent ${lt_series} -sdu exits 0" 0 "${rc_lt}"
 			if ((rc_lt == 0)) && parse_sdu_output "${raw_lt}" "${dir_lt}"; then
 				assert_match "libtorrent ${lt_series} resolves v${lt_series}.* tag" "$(map_get "${dir_lt}/github_tag" "libtorrent")" "^v${lt_series//./\\.}\\.[0-9]+"
-				active_urls["$(map_get "${dir_lt}/source_archive_url" "libtorrent")"]=1
+				record_active_url "libtorrent ${lt_series} source" "$(map_get "${dir_lt}/source_archive_url" "libtorrent")"
 			else
 				fail "ubuntu libtorrent ${lt_series} -sdu parse" "failed to parse output"
 			fi
@@ -547,7 +567,7 @@ if [[ ${os_target} == "all" || ${os_target} == "ubuntu" ]]; then
 			assert_exit "ubuntu libtorrent ${lt_series} -wf -sdu exits 0" 0 "${rc_lt_wf}"
 			if ((rc_lt_wf == 0)) && parse_sdu_output "${raw_lt_wf}" "${dir_lt_wf}"; then
 				assert_match "libtorrent ${lt_series} -wf resolves v${lt_series}.* tag" "$(map_get "${dir_lt_wf}/github_tag" "libtorrent")" "^v${lt_series//./\\.}\\.[0-9]+"
-				active_urls["$(map_get "${dir_lt_wf}/qbt_workflow_archive_url" "libtorrent")"]=1
+				record_active_url "libtorrent ${lt_series} -wf" "$(map_get "${dir_lt_wf}/qbt_workflow_archive_url" "libtorrent")"
 			else
 				fail "ubuntu libtorrent ${lt_series} -wf -sdu parse" "failed to parse output"
 			fi
@@ -562,7 +582,7 @@ if [[ ${os_target} == "all" || ${os_target} == "ubuntu" ]]; then
 		if ((rc_lts == 0)) && parse_sdu_output "${raw_lts}" "${dir_lts}"; then
 			assert_match "-ot lts resolves openssl-3.5.* tag" "$(map_get "${dir_lts}/github_tag" "openssl")" '^openssl-3\.5\.[0-9]+'
 			assert_eq "-ot lts sets source_default[openssl]=file" "file" "$(map_get "${dir_lts}/source_default" "openssl")"
-			active_urls["$(map_get "${dir_lts}/source_archive_url" "openssl")"]=1
+			record_active_url "-ot lts openssl" "$(map_get "${dir_lts}/source_archive_url" "openssl")"
 		else
 			fail "ubuntu -ot lts -sdu parse" "failed to parse output"
 		fi
@@ -577,8 +597,10 @@ if [[ ${os_target} == "all" || ${os_target} == "ubuntu" ]]; then
 			assert_eq "-m sets qbittorrent tag master" "master" "$(map_get "${dir_master}/github_tag" "qbittorrent")"
 			assert_eq "-m sets source_default[libtorrent]=folder" "folder" "$(map_get "${dir_master}/source_default" "libtorrent")"
 			assert_eq "-m sets source_default[qbittorrent]=folder" "folder" "$(map_get "${dir_master}/source_default" "qbittorrent")"
-			active_urls["$(map_get "${dir_master}/source_archive_url" "libtorrent")"]=1
-			active_urls["$(map_get "${dir_master}/source_archive_url" "qbittorrent")"]=1
+			assert_match "-m sets libtorrent refs/heads/RC_2_1.tar.gz URL" "$(map_get "${dir_master}/source_archive_url" "libtorrent")" '/archive/refs/heads/RC_2_1\.tar\.gz$'
+			assert_match "-m sets qbittorrent refs/heads/master.tar.gz URL" "$(map_get "${dir_master}/source_archive_url" "qbittorrent")" '/archive/refs/heads/master\.tar\.gz$'
+			record_active_url "-m libtorrent" "$(map_get "${dir_master}/source_archive_url" "libtorrent")"
+			record_active_url "-m qbittorrent" "$(map_get "${dir_master}/source_archive_url" "qbittorrent")"
 		else
 			fail "ubuntu -m -sdu parse" "failed to parse output"
 		fi

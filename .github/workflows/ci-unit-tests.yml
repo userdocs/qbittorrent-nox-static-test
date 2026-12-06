@@ -105,7 +105,7 @@ jobs:
 
           set +e
           docker run --rm -v "${WORKSPACE_DIR}:/workspace:ro" -w /workspace alpine:edge \
-            sh -c 'apk add --no-cache bash git jq patch > /dev/null && for bin in /bin/sed /bin/grep /bin/tar; do test "$(readlink -f "${bin}")" = "/bin/busybox" || exit 1; done && bash tests/unit_tests.bash' \
+            sh -c 'apk add --no-cache bash git jq patch > /dev/null && for bin in /bin/sed /bin/grep /bin/tar; do case "$(readlink -f "${bin}")" in */busybox) ;; *) exit 1 ;; esac; done && bash tests/unit_tests.bash' \
             2>&1 | tee "${test_log}"
           test_rc="${PIPESTATUS[0]}"
           set -e
