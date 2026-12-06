@@ -1509,6 +1509,18 @@ printf '\n=== 7. Module Sorting & Validation (_sort_modules, _installation_modul
 
 	# Verify canonical dependency order when all modules are enabled
 	(
+		if ! command -v python3 > /dev/null 2>&1; then
+			mkdir -p -- "${test_root}/mock_py3_bin"
+			cat > "${test_root}/mock_py3_bin/python3" << 'EOF'
+#!/bin/sh
+case "$*" in
+	*"version_info[0]"*) printf '3\n' ;;
+	*"version_info[1]"*) printf '12\n' ;;
+esac
+EOF
+			chmod +x -- "${test_root}/mock_py3_bin/python3"
+			PATH="${test_root}/mock_py3_bin:${PATH}"
+		fi
 		qbt_modules_delete=()
 		qbt_libtorrent_version="1.2"
 		qbt_skip_icu="no"
@@ -3599,6 +3611,8 @@ printf '\n=== 15. Dependency Checker (_check_dependencies) Tests ===\n'
 			exit 0
 		EOF
 		chmod +x -- "${mdir}/id" "${mdir}/sudo" "${mdir}/dpkg" "${mdir}/apt" "${mdir}/apt-get" "${mdir}/apk"
+		printf '#!/bin/sh\nexit 0\n' > "${mdir}/curl"
+		chmod +x -- "${mdir}/curl"
 	}
 
 	# 15a. Root user + all deps installed -> passes and filters dep action args
@@ -3626,6 +3640,7 @@ printf '\n=== 15. Dependency Checker (_check_dependencies) Tests ===\n'
 		mdir="${test_root}/dep_no_curl"
 		dlog="${test_root}/dep_no_curl.log"
 		setup_dep_mocks "${mdir}" "root" 1 0 0 "${dlog}"
+		rm -f -- "${mdir}/curl"
 		for c in bash git sort; do
 			cp_bin="$(command -v "${c}" || true)"
 			[[ -n ${cp_bin} ]] && ln -fsn -- "${cp_bin}" "${mdir}/${c}"
@@ -3753,6 +3768,79 @@ EOF
 		log_txt="$(< "${dlog}")"
 		assert_contains "alpine bootstrap_deps runs apk update on sim failure" "${alp_rc}" "${log_txt}" "apk update"
 		assert_contains "alpine bootstrap_deps runs apk add" "${alp_rc}" "${log_txt}" "apk add -u --no-cache"
+		save_counts
+	)
+	load_counts
+
+	# 15f. install_test installs only missing test_tools (not core_deps) and strips install_test from args
+	(
+		load_lib "ubuntu" "resolute" "26.04" "amd64"
+		_set_default_values
+		mdir="${test_root}/dep_ub_it"
+		dlog="${test_root}/dep_ub_it.log"
+		setup_dep_mocks "${mdir}" "root" 1 1 0 "${dlog}"
+		rm -f -- "${mdir}/curl"
+		chmod_bin="$(command -v chmod)"
+		for c in bash git sort; do
+			cp_bin="$(command -v "${c}" || true)"
+			[[ -n ${cp_bin} ]] && ln -fsn -- "${cp_bin}" "${mdir}/${c}"
+		done
+		cat > "${mdir}/apt-get" <<- EOF
+			#!/bin/bash
+			printf 'apt-get %s\n' "\$*" >> "${dlog}"
+			if [[ \${1} == "install" && " \$* " == *" curl"* ]]; then
+				printf '#!/bin/sh\nexit 0\n' > "${mdir}/curl"
+				"${chmod_bin}" +x -- "${mdir}/curl"
+			fi
+			exit 0
+		EOF
+		chmod +x -- "${mdir}/apt-get"
+		orig_path="${PATH}"
+		PATH="${mdir}"
+		_check_dependencies install_test -sdu > /dev/null
+		it_ub_rc=$?
+		PATH="${orig_path}"
+		it_ub_log="$(< "${dlog}")"
+		assert_contains "ubuntu install_test installs missing curl" "${it_ub_rc}" "${it_ub_log}" "apt-get install -y curl"
+		assert_not_contains "ubuntu install_test does not install build-essential" "${it_ub_rc}" "${it_ub_log}" "apt-get install -y build-essential"
+		assert_eq "ubuntu install_test strips install_test from filtered args" "-sdu" "${filtered_check_dependency_args[*]}"
+		save_counts
+	)
+	load_counts
+
+	(
+		load_lib "alpine" "alpine" "3.21" "x86_64"
+		_set_default_values
+		mdir="${test_root}/dep_alp_it"
+		dlog="${test_root}/dep_alp_it.log"
+		setup_dep_mocks "${mdir}" "root" 1 1 0 "${dlog}"
+		real_git="$(command -v git)"
+		for c in bash sort; do
+			cp_bin="$(command -v "${c}" || true)"
+			[[ -n ${cp_bin} ]] && ln -fsn -- "${cp_bin}" "${mdir}/${c}"
+		done
+		printf '#!/bin/sh\nexit 0\n' > "${mdir}/curl"
+		chmod +x -- "${mdir}/curl"
+		cat > "${mdir}/apk" <<- EOF
+			#!/bin/bash
+			printf 'apk %s\n' "\$*" >> "${dlog}"
+			if [[ \${1} == "info" ]]; then exit 1; fi
+			if [[ \${*} == *"--simulate"* ]]; then exit 0; fi
+			if [[ \${1} == "add" && " \$* " == *" git"* ]]; then
+				ln -fsn -- "${real_git}" "${mdir}/git"
+			fi
+			exit 0
+		EOF
+		chmod +x -- "${mdir}/apk"
+		orig_path="${PATH}"
+		PATH="${mdir}"
+		_check_dependencies install_test -sdu > /dev/null
+		it_alp_rc=$?
+		PATH="${orig_path}"
+		it_alp_log="$(< "${dlog}")"
+		assert_contains "alpine install_test installs missing git" "${it_alp_rc}" "${it_alp_log}" "apk add -u --no-cache"
+		assert_not_contains "alpine install_test does not install build-base" "${it_alp_rc}" "${it_alp_log}" "build-base"
+		assert_eq "alpine install_test strips install_test from filtered args" "-sdu" "${filtered_check_dependency_args[*]}"
 		save_counts
 	)
 	load_counts
@@ -4238,9 +4326,13 @@ printf '\n=== 17. End-to-End CLI Tests (OS Matrix, All Help Flags, Option Loops 
 	cli_dir="${test_root}/cli_live"
 	make_cli_copy "${cli_dir}" "ubuntu" "resolute" "26.04" "no"
 
-	# ctest non-TTY exits 1
+	# ctest non-TTY exits 1; PTY exits 0 and emits color output when util-linux script(1) is available
 	out="$("${cli_dir}/qbt-nox-static.bash" ctest < /dev/null 2>&1)"
 	assert_fail_contains "ctest exits 1 and reports no color support when stdout is not a TTY" "$?" "${out}" "does not support color"
+	if command -v script > /dev/null 2>&1 && script -qec true /dev/null > /dev/null 2>&1; then
+		ctest_tty_out="$(script -qec "\"${cli_dir}/qbt-nox-static.bash\" ctest" /dev/null 2>&1)"
+		assert_contains "ctest exits 0 and prints color table when attached to a PTY" "$?" "${ctest_tty_out}" "Text Bold"
+	fi
 
 	# -bs-e creates clean .qbt_env in script_parent_path with zero ANSI codes and valid bash syntax, even when multi-line qbt_* var is exported
 	(
@@ -4511,12 +4603,20 @@ printf '\n=== 17. End-to-End CLI Tests (OS Matrix, All Help Flags, Option Loops 
 	out_qtt6="$("${cli_tags}/qbt-nox-static.bash" -c -qtt v6.8.2 -sdu)"
 	assert_contains "-c -qtt v6.8.2 exits 0 and sets official_releases URL" "$?" "${out_qtt6}" "official_releases/qt/6.8/6.8.2"
 
-	out_env_inj="$(qbt_openssl_tag="openssl-3.5.8" qbt_boost_tag="boost-1.87.0" qbt_libtorrent_tag="v2.0.10" qbt_qbittorrent_tag="release-5.0.4" "${cli_tags}/qbt-nox-static.bash" -sdu)"
+	out_env_inj="$(qbt_openssl_tag="openssl-3.5.8" qbt_boost_tag="boost-1.87.0" qbt_libtorrent_tag="v2.0.10" qbt_qt_tag="v6.8.2" qbt_qbittorrent_tag="release-5.0.4" qbt_patches_url="validowner/validrepo" "${cli_tags}/qbt-nox-static.bash" -sdu)"
 	ei_rc=$?
 	assert_contains "env qbt_openssl_tag injected" "${ei_rc}" "${out_env_inj}" "openssl-3.5.8"
 	assert_contains "env qbt_boost_tag injected" "${ei_rc}" "${out_env_inj}" "boost-1.87.0"
 	assert_contains "env qbt_libtorrent_tag injected" "${ei_rc}" "${out_env_inj}" "v2.0.10"
+	assert_contains "env qbt_qt_tag injected" "${ei_rc}" "${out_env_inj}" "official_releases/qt/6.8/6.8.2"
 	assert_contains "env qbt_qbittorrent_tag injected" "${ei_rc}" "${out_env_inj}" "release-5.0.4"
+
+	qbt_qt_tag="bad" "${err_probe_cli}/qbt-nox-static.bash" -sdu > /dev/null 2>&1
+	assert_exit "env qbt_qt_tag invalid tag exits 1" 1 "$?"
+	qbt_patches_url="bad/repo/slug" "${cli_tags}/qbt-nox-static.bash" -sdu > /dev/null 2>&1
+	assert_exit "env qbt_patches_url malformed slug exits 1" 1 "$?"
+	out_bad_pr_env="$(qbt_patches_url="missingowner/missingrepo" "${cli_off}/qbt-nox-static.bash" -sdu 2>&1)"
+	assert_fail_contains "env qbt_patches_url unreachable repo exits 1 with message" "$?" "${out_bad_pr_env}" "This repo does not exist"
 
 	# 17e. .qbt_env CRLF support, symlink protection on -bs-ef, & CLI precedence
 	cli_off_qt5="${test_root}/cli_offline_qt5"
@@ -4606,6 +4706,75 @@ printf '\n=== 17. End-to-End CLI Tests (OS Matrix, All Help Flags, Option Loops 
 	assert_exit "-bs-p combined with 'all' passes module validation and exits 0" 0 "$?"
 	assert_dir_exists "-bs-p all created patch dir" "${bsp_all_build}/patches/qbittorrent/5.1.0/source"
 	assert_file_exists "-bs-p all expanded 'all' and cached qbittorrent" "${bsp_all_cache}/qbittorrent.cached"
+
+	# End-to-end -cd <dir> bs -> offline cached build -> .qbt_env drift warning -> -cd <dir> rm lifecycle
+	zlib_upstream_git="${test_root}/zlib_upstream_git"
+	git init -q "${zlib_upstream_git}"
+	git -C "${zlib_upstream_git}" config user.email "test@example.com"
+	git -C "${zlib_upstream_git}" config user.name "Test"
+	printf 'ZLIB_ARCHIVE_BYTES\n' > "${zlib_upstream_git}/marker.txt"
+	git -C "${zlib_upstream_git}" add marker.txt
+	git -C "${zlib_upstream_git}" commit -qm "zlib init"
+	git -C "${zlib_upstream_git}" tag v1.3.2
+
+	cli_cd_consume="${test_root}/cli_cd_consume"
+	make_cli_copy "${cli_cd_consume}" "ubuntu" "resolute" "26.04" "yes"
+	awk -v zrepo="file://${zlib_upstream_git}" '
+		/^[[:space:]]*_curl\(\) \{ return 1; \}/ {
+			print "\t_curl() { [[ $* == *\"-fIL\"* || $* == *\"-sfLI\"* || $* == *\"--head\"* ]]; }"
+			next
+		}
+		/^[[:space:]]*_git_git\(\) \{ return 1; \}/ {
+			print "\t_git_git() {"
+			print "\t\tlocal -a rewritten=() a_item"
+			print "\t\tfor a_item in \"$@\"; do"
+			print "\t\t\tif [[ ${a_item} == \"https://github.com/madler/zlib.git\" ]]; then rewritten+=(\"" zrepo "\"); else rewritten+=(\"${a_item}\"); fi"
+			print "\t\tdone"
+			print "\t\tcommand git \"${rewritten[@]}\""
+			print "\t}"
+			next
+		}
+		/^_zlib\(\) \{/ {
+			print "_zlib() { mkdir -p -- \"${lib_dir}\"; cp -f -- \"${qbt_dl_folder_path}/marker.txt\" \"${lib_dir}/libz.a\"; }"
+			skip = 1; next
+		}
+		skip && /^\}$/ { skip = 0; next }
+		!skip { print }
+	' "${cli_cd_consume}/qbt-nox-static.bash" > "${cli_cd_consume}/qbt-nox-static.bash.tmp"
+	mv -f -- "${cli_cd_consume}/qbt-nox-static.bash.tmp" "${cli_cd_consume}/qbt-nox-static.bash"
+	chmod +x -- "${cli_cd_consume}/qbt-nox-static.bash"
+
+	printf 'qbt_zlib_type="zlib"\n' > "${cli_cd_consume}/.qbt_env"
+	cd_live_cache="${safe_home}/cd_live_cache"
+	cd_build1="${test_root}/cd_build1"
+	cd_build2="${test_root}/cd_build2"
+	cd_build3="${test_root}/cd_build3"
+
+	"${cli_cd_consume}/qbt-nox-static.bash" -b "${cd_build1}" -cd "${cd_live_cache}" bs zlib > /dev/null
+	assert_exit "-cd <dir> bs clones module repo into cache and exits 0" 0 "$?"
+	assert_dir_exists "-cd <dir> bs created cached zlib git repo" "${cd_live_cache}/zlib/.git"
+	assert_file_exists "-cd <dir> bs copied .qbt_env into cache" "${cd_live_cache}/.qbt_env"
+	assert_file_missing "-cd <dir> bs skipped _zlib compilation" "${cd_build1}/lib/libz.a"
+
+	# Delete upstream git repo so subsequent -cd <dir> build proves cache consumption with zero upstream cloning
+	rm -rf -- "${zlib_upstream_git}"
+	"${cli_cd_consume}/qbt-nox-static.bash" -b "${cd_build2}" -cd "${cd_live_cache}" zlib > /dev/null
+	assert_exit "-cd <dir> zlib builds from cached folder when upstream is unreachable" 0 "$?"
+	assert_file_exists "-cd <dir> zlib produced libz.a from cached source" "${cd_build2}/lib/libz.a"
+	assert_eq "-cd <dir> zlib _fix_static_links created libz.so -> libz.a" "libz.a" "$(readlink "${cd_build2}/lib/libz.so")"
+	assert_dir_exists "-cd <dir> zlib preserved cached zlib repo" "${cd_live_cache}/zlib/.git"
+	assert_dir_missing "-cd <dir> zlib cleaned uncached build folder" "${cd_build2}/zlib"
+
+	# Mutate script .qbt_env -> build warns about drift without overwriting cached .qbt_env
+	printf 'qbt_skip_icu="no"\n' >> "${cli_cd_consume}/.qbt_env"
+	out_cd_drift="$("${cli_cd_consume}/qbt-nox-static.bash" -b "${cd_build3}" -cd "${cd_live_cache}" zlib)"
+	assert_contains "-cd <dir> warns when script .qbt_env diverges from cached .qbt_env" "$?" "${out_cd_drift}" "files are different"
+	assert_not_contains "non-bs -cd <dir> build preserves cached .qbt_env snapshot" "0" "$(< "${cd_live_cache}/.qbt_env")" 'qbt_skip_icu="no"'
+
+	HOME="${safe_home}" "${cli_cd_consume}/qbt-nox-static.bash" -cd "${cd_live_cache}" rm > /dev/null
+	assert_exit "-cd <dir> rm cleans up populated cache directory" 0 "$?"
+	assert_dir_missing "-cd <dir> rm removed populated cache directory" "${cd_live_cache}"
+	rm -f -- "${cli_cd_consume}/.qbt_env"
 
 	save_counts
 )
