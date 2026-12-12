@@ -224,13 +224,8 @@ jobs:
         run: docker exec "${container_name}" bash "${script_name}" iconv
 
       - name: Docker - icu
-        id: icu
         if: env.set_skip_icu == 'no'
         run: docker exec "${container_name}" bash "${script_name}" icu
-
-      - name: Docker - icu config.log
-        if: failure() && steps.icu.outcome == 'failure'
-        run: docker exec "${container_name}" cat "${wd}/${qbt_build_dir}/icu/source/config.log"
 
       - name: Docker - openssl
         run: docker exec "${container_name}" bash "${script_name}" openssl
