@@ -190,12 +190,12 @@ jobs:
           printf '%s\n\n' "DEBIAN_FRONTEND=noninteractive" >> env.custom
 
       - name: Host - Bootstrap qemu
-        uses: userdocs/actions/qemu@004811b607a5e726b8fff7df49c97c5f17943866 # main
+        uses: userdocs/actions/qemu@main # main
         with:
           target_arch: ${{ matrix.qbt_cross_name }}
 
       - name: Host - Bootstrap docker container
-        uses: userdocs/actions/qbt_docker@004811b607a5e726b8fff7df49c97c5f17943866 # main
+        uses: userdocs/actions/qbt_docker@main # main
         with:
           os_id: ${{ matrix.os_id }}
           os_version_id: ${{ matrix.os_version_id }}
@@ -224,8 +224,13 @@ jobs:
         run: docker exec "${container_name}" bash "${script_name}" iconv
 
       - name: Docker - icu
+        id: icu
         if: env.set_skip_icu == 'no'
         run: docker exec "${container_name}" bash "${script_name}" icu
+
+      - name: Docker - icu config.log
+        if: failure() && steps.icu.outcome == 'failure'
+        run: docker exec "${container_name}" cat "${wd}/${qbt_build_dir}/icu/source/config.log"
 
       - name: Docker - openssl
         run: docker exec "${container_name}" bash "${script_name}" openssl
