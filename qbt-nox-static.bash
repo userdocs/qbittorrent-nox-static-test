@@ -19,7 +19,7 @@
 #######################################################################################################################################################
 # Script version = Major minor patch
 #######################################################################################################################################################
-script_version="2.2.6"
+script_version="2.2.7"
 #######################################################################################################################################################
 # Set some script features - https://www.gnu.org/software/bash/manual/html_node/The-Set-Builtin.html
 #######################################################################################################################################################
@@ -224,7 +224,7 @@ _set_default_values() {
 		qbt_build_dir="${qbt_build_dir%/}"
 	done
 
-	# Install relative to the script location or use absolute path if provided.
+	# Install relative to the current working directory or use absolute path if provided.
 	if [[ ${qbt_build_dir} =~ ^/ ]]; then
 		qbt_install_dir="${qbt_build_dir}"
 	else
@@ -319,10 +319,17 @@ _set_default_values() {
 	# Which repo is hosting them.
 	qbt_host_deps_repo="${qbt_host_deps_repo:-userdocs/qbt-host-deps}"
 
-	if [[ ${qbt_cross_name} == "default" ]] || [[ ${qbt_with_qemu} == "yes" ]] || [[ ${qbt_with_qemu} == "no" && ${qbt_host_deps} == "yes" ]]; then
+	if [[ ${qbt_with_qemu} == "yes" ]] || [[ ${qbt_with_qemu} == "no" && ${qbt_host_deps} == "yes" ]]; then
 		qbt_modules_delete["icu_host_deps"]="true"
 		qbt_modules_delete["qtbase_host_deps"]="true"
 		qbt_modules_delete["qttools_host_deps"]="true"
+	elif [[ ${qbt_cross_name} == "default" ]]; then
+		# Native builds don't need the *_host_deps modules, so "all" skips them, but keep any that were provided as a positional parameter.
+		# This is how the qbt-host-deps packages are built: native, qbt_with_qemu=no and the modules passed by name.
+		local qbt_host_deps_module
+		for qbt_host_deps_module in icu_host_deps qtbase_host_deps qttools_host_deps; do
+			[[ ${*} =~ ([[:space:]]|^)${qbt_host_deps_module}([[:space:]]|$) ]] || qbt_modules_delete["${qbt_host_deps_module}"]="true"
+		done
 	fi
 
 	if [[ ${qbt_with_qemu} == "no" ]]; then
@@ -626,11 +633,11 @@ declare -gA cxx_os_cap=(
 )
 
 # App-specific ceilings: cxx_version_cap["app:threshold_version"]=standard
-# This allows enforcing a hard ceiling for specific app versions (e.g. qbt 4.x supports up to c++17)
+# This allows enforcing a hard ceiling for specific app versions (e.g. qbt 4.5 and older support up to c++17)
 # shellcheck disable=SC2034
 declare -gA cxx_version_cap=(
 	["libtorrent:999.999.999.999"]=23
-	["qbittorrent:4.999.999.999"]=17
+	["qbittorrent:4.5.999"]=17
 	["qbittorrent:999.999.999.999"]=23
 )
 
@@ -1295,7 +1302,12 @@ _git() {
 	fi
 
 	if ! _curl -fIL -- "${git_test_url}" &> /dev/null; then
-		printf '\n%b\n\n' " ${color_yellow}Git test 1: There is an issue with your proxy settings or network connection${color_end}"
+		printf '\n%b\n\n' " ${color_yellow}Git test 1: There is an issue with your proxy settings or network connection${color_end}" >&2
+		# A tag lookup runs in a command substitution, where exit only ends the subshell: return error_tag for _error_tag to catch
+		if [[ ${2} == '-t' ]]; then
+			printf '%s\n' 'error_tag'
+			return 0
+		fi
 		exit 1
 	fi
 
@@ -1798,7 +1810,7 @@ _qbt_host_deps() {
 }
 #######################################################################################################################################################
 # This function sets the build and installation directory. If the argument -b is used to set a build directory that directory is set and used.
-# If nothing is specified or the switch is not used it defaults to the hard-coded path relative to the scripts location - qbittorrent-build
+# If nothing is specified or the switch is not used it defaults to the hard-coded path relative to the current working directory - qbt-build
 #######################################################################################################################################################
 _set_build_directory() {
 	LOCAL_USER_HOME="${LOCAL_USER_HOME:-${HOME}}" # Preserve the local user's home dir before containing HOME to the build dir.
@@ -1832,6 +1844,7 @@ _set_build_directory() {
 _set_module_urls() {
 	# Update check url for the _script_version function
 	script_url="https://raw.githubusercontent.com/userdocs/qbittorrent-nox-static/master/qbt-nox-static.bash"
+	[[ ${script_basename} == "qbittorrent-nox-static.sh" ]] && script_url="${script_url%/*}/qbittorrent-nox-static.sh"
 
 	# Only fetch dependency-version.json when workflow files are actually being used
 	if [[ ${qbt_workflow_files} == "yes" ]]; then
@@ -2029,6 +2042,11 @@ _set_module_urls() {
 	source_default[qtbase]="file"
 	source_default[qttools]="file"
 	source_default[qbittorrent]="file"
+	# A pinned Qt6 minor (qbt_qt_version=6.2) is often no longer in official_releases, so use its git tag, as -qtt does
+	if [[ ${qbt_qt_version} =~ ^6\. && ${qbt_workflow_files} != "yes" ]]; then
+		source_default[qtbase]="folder"
+		source_default[qttools]="folder"
+	fi
 	#######################################################################################################################################################
 	#
 	#######################################################################################################################################################
@@ -2224,8 +2242,8 @@ _apply_patches() {
 
 			# Step 3: Merge any *.patch or *.diff files last
 			local additional_patches=() patch_src
-			for patch_src in "${patch_dir}"/*.{patch,diff}; do
-				[[ ! -L ${patch_src} && -f ${patch_src} && -r ${patch_src} && -s ${patch_src} && ${patch_src} != "${patch_file}" ]] && additional_patches+=("${patch_src}")
+			for patch_src in "${patch_dir}"/*; do
+				[[ ${patch_src} == *.@(patch|diff) && ! -L ${patch_src} && -f ${patch_src} && -r ${patch_src} && -s ${patch_src} && ${patch_src} != "${patch_file}" ]] && additional_patches+=("${patch_src}")
 			done
 
 			for patch_src in "${additional_patches[@]}"; do
@@ -2445,7 +2463,8 @@ _apply_patches() {
 				fi
 			else
 				_pushd "${qbt_dl_folder_path}"
-				if patch -p1 --batch --forward --dry-run < "${1}" &> /dev/null && patch -p1 --batch --forward --no-backup-if-mismatch -r - < "${1}"; then
+				# No --dry-run pre-check: it tests every hunk against the unpatched tree, so it rejects a series that changes the same lines twice
+				if patch -p1 --batch --forward --no-backup-if-mismatch -r - < "${1}"; then
 					printf '\n%b\n\n' " ${unicode_green_circle} Patch applied successfully using patch"
 				else
 					printf '\n%b\n\n' " ${unicode_red_circle} Failed to apply patch using patch"
@@ -2459,7 +2478,7 @@ _apply_patches() {
 		# Method 1: Source directory method (highest priority)
 		if [[ -d "${patch_dir}/source" && ! -L "${patch_dir}/source" && -n "$(ls -A "${patch_dir}/source" 2> /dev/null)" ]]; then
 			printf '%b\n' " ${unicode_green_circle} Using source directory method"
-			cp -rf -- "${patch_dir}/source/". "${qbt_dl_folder_path}/" || return 1
+			cp -Rf -- "${patch_dir}/source/". "${qbt_dl_folder_path}/" || return 1
 
 		# Method 2: Local patches method
 		elif _has_valid_patch_files "${patch_dir}"; then
@@ -2477,7 +2496,7 @@ _apply_patches() {
 			if _download_remote; then
 				# Re-evaluate what was downloaded and use appropriate method
 				if [[ -d "${patch_dir}/source" && ! -L "${patch_dir}/source" && -n "$(ls -A "${patch_dir}/source" 2> /dev/null)" ]]; then
-					cp -rf -- "${patch_dir}/source/". "${qbt_dl_folder_path}/" || return 1
+					cp -Rf -- "${patch_dir}/source/". "${qbt_dl_folder_path}/" || return 1
 				elif _has_valid_patch_files "${patch_dir}"; then
 					_process_local_patches || return 1
 					if [[ -f ${patch_file} && -s ${patch_file} ]]; then
@@ -2638,7 +2657,7 @@ _cache_dirs_qbt_env() {
 			printf '%b\n\n' "     ${text_dim}SHA256:   ${cached_sha256}${color_end}"
 			printf '%b\n\n' "   ${unicode_yellow_light_circle} The cached version tracks dependency versions for cached source files"
 			printf '%b\n' "     When the main .qbt_env changes, cached files may need updating to match new versions"
-			printf '\n%b\n' "   ${unicode_blue_light_circle} Run with ${color_blue_light}-cd ${qbt_cache_dir} bs${color_end} to update the cache with current dependency versions"
+			printf '\n%b\n' "   ${unicode_blue_light_circle} Run with ${color_blue_light}-cd ${qbt_cache_dir} bs <modules|all>${color_end} to update the cache with current dependency versions"
 			printf '\n%b\n\n' "   ${unicode_blue_light_circle} Use ${color_blue_light}diff \"${script_parent_path}/.qbt_env\" \"${qbt_cache_dir}/.qbt_env\"${color_end} to see differences"
 			return 1
 		fi
@@ -2719,10 +2738,10 @@ _download_folder() {
 		_pushd "${qbt_dl_folder_path}"
 
 		if _git_git ls-remote -qh --refs --exit-code -- "${github_url[${app_name}]}" "refs/heads/${github_tag[${app_name}]}" &> /dev/null; then
-			_cmd _git_git fetch --force --no-tags --depth=1 --no-recurse-submodules origin "refs/heads/${github_tag[${app_name}]}"
+			_cmd _git_git fetch --force --no-tags --depth=1 --no-recurse-submodules -- "${github_url[${app_name}]}" "refs/heads/${github_tag[${app_name}]}"
 			_cmd _git_git -c advice.detachedHead=false checkout -f -B "${github_tag[${app_name}]}" FETCH_HEAD
 		elif _git_git ls-remote -qt --refs --exit-code -- "${github_url[${app_name}]}" "refs/tags/${github_tag[${app_name}]}" &> /dev/null; then
-			_cmd _git_git fetch --force --no-tags --depth=1 --no-recurse-submodules origin "refs/tags/${github_tag[${app_name}]}:refs/tags/${github_tag[${app_name}]}"
+			_cmd _git_git fetch --force --no-tags --depth=1 --no-recurse-submodules -- "${github_url[${app_name}]}" "refs/tags/${github_tag[${app_name}]}:refs/tags/${github_tag[${app_name}]}"
 			_cmd _git_git -c advice.detachedHead=false checkout -f "refs/tags/${github_tag[${app_name}]}"
 		else
 			_popd
@@ -2828,11 +2847,6 @@ _resolve_path() {
 _get_archive_dir_name() {
 	local archive_path="${1}"
 	local dir_name
-
-	# Validate input archive path
-	if ! _validate_path "${archive_path}" "file"; then
-		return 1
-	fi
 
 	# Safely extract top-level directory name. The pipeline status is not checked: awk exits after the first entry so tar can be killed by
 	# SIGPIPE (a failure under pipefail) and an empty result already covers corrupt or empty archives.
@@ -3301,13 +3315,17 @@ _multi_arch() {
 					if [[ -L ${tc_archive} || (-e ${tc_archive} && ! -f ${tc_archive}) ]]; then
 						_error_tag "toolchain" "Refusing to use unsafe toolchain archive path: ${tc_archive}"
 					fi
-					if [[ ${1} == "bootstrap" || ${qbt_cache_dir_options} == "bs" || ! -f ${tc_archive} ]]; then
-						local toolchain_url
-						if [[ -z ${qbt_mcm_tag} ]]; then
-							toolchain_url="https://github.com/${qbt_mcm_url}/releases/latest/download/${qbt_mcm_toolchain_prefix}-${qbt_cross_host}.tar.xz"
-						else
-							toolchain_url="https://github.com/${qbt_mcm_url}/releases/download/${qbt_mcm_tag}/${qbt_mcm_toolchain_prefix}-${qbt_cross_host}.tar.xz"
-						fi
+					local toolchain_url
+					if [[ -z ${qbt_mcm_tag} ]]; then
+						toolchain_url="https://github.com/${qbt_mcm_url}/releases/latest/download/${qbt_mcm_toolchain_prefix}-${qbt_cross_host}.tar.xz"
+					else
+						toolchain_url="https://github.com/${qbt_mcm_url}/releases/download/${qbt_mcm_tag}/${qbt_mcm_toolchain_prefix}-${qbt_cross_host}.tar.xz"
+					fi
+					# The archive name holds only the target, so a .url file beside it records the source: a changed qbt_mcm_url or qbt_mcm_tag downloads again.
+					# An archive with no .url file (placed by hand, or from an older script) is kept as it is.
+					local tc_source=""
+					[[ ! -L "${tc_archive}.url" && -f "${tc_archive}.url" ]] && tc_source="$(< "${tc_archive}.url")"
+					if [[ ${1} == "bootstrap" || ${qbt_cache_dir_options} == "bs" || ! -f ${tc_archive} || (-n ${tc_source} && ${tc_source} != "${toolchain_url}") ]]; then
 						printf '\n%b\n' " ${unicode_blue_light_circle} Downloading ${color_magenta_light}${qbt_cross_host}.tar.gz${color_end} cross toolchain - ${color_cyan_light}${toolchain_url}${color_end}"
 						rm -f -- "${tc_archive}.tmp" # unlink any leftover or planted symlink so curl -o cannot write through it
 						if ! _curl --create-dirs -o "${tc_archive}.tmp" -- "${toolchain_url}" || [[ ! -s "${tc_archive}.tmp" ]]; then
@@ -3315,11 +3333,14 @@ _multi_arch() {
 							_error_tag "toolchain" "Failed to download ${toolchain_url}"
 						fi
 						mv -f -- "${tc_archive}.tmp" "${tc_archive}" || _error_tag "toolchain" "Failed to move downloaded toolchain into place: ${tc_archive}"
+						rm -f -- "${tc_archive}.url" # unlink first so a planted symlink is never written through
+						printf '%s\n' "${toolchain_url}" > "${tc_archive}.url"
+						tc_source="${toolchain_url}"
 					fi
 
 					skip_toolchain_extract="no"
 					if [[ ${1} != "bootstrap" && ${qbt_cache_dir_options} != "bs" && ! -L "${qbt_install_dir}/.active-toolchain-info" && -f "${qbt_install_dir}/.active-toolchain-info" ]]; then
-						if [[ $(< "${qbt_install_dir}/.active-toolchain-info") == "${qbt_cross_host}.tar.gz" ]]; then
+						if [[ $(< "${qbt_install_dir}/.active-toolchain-info") == "${qbt_cross_host}.tar.gz${tc_source:+ ${tc_source}}" ]]; then
 							if "${qbt_mcm_dir}/bin/${qbt_cross_host}-gcc" -v &> /dev/null; then
 								skip_toolchain_extract="yes"
 							fi
@@ -3332,7 +3353,7 @@ _multi_arch() {
 						printf '\n%b\n' " ${unicode_blue_light_circle} Extracting ${color_magenta_light}${qbt_cross_host}.tar.gz${color_end} cross toolchain - ${color_cyan_light}${qbt_cache_dir:-${qbt_install_dir}}/${qbt_cross_host}.tar.gz${color_end}"
 						_cmd tar -xf "${qbt_cache_dir:-${qbt_install_dir}}/${qbt_cross_host}.tar.gz" --strip-components=1 -C "${qbt_install_dir}"
 						[[ -L "${qbt_install_dir}/.active-toolchain-info" ]] && rm -f -- "${qbt_install_dir}/.active-toolchain-info"
-						printf '%s\n' "${qbt_cross_host}.tar.gz" > "${qbt_install_dir}/.active-toolchain-info"
+						printf '%s\n' "${qbt_cross_host}.tar.gz${tc_source:+ ${tc_source}}" > "${qbt_install_dir}/.active-toolchain-info"
 					fi
 
 					_pushd "${qbt_install_dir}/bin"
@@ -3664,7 +3685,7 @@ if [[ ${BASH_SOURCE[0]} == "${0}" ]]; then
 				;;
 			-p | --proxy)
 				if [[ -n ${2} && ${2} != -* ]]; then
-					qbt_git_proxy=("-c" "http.sslVerify=false" "-c" "http.proxy=${2}" "-c" "http.https://github.com.proxy=${2}")
+					qbt_git_proxy=("-c" "http.proxy=${2}" "-c" "http.https://github.com.proxy=${2}")
 					qbt_curl_proxy=("--proxy-insecure" "-x" "${2}")
 					shift 2
 				else
@@ -3728,9 +3749,6 @@ if [[ ${BASH_SOURCE[0]} == "${0}" ]]; then
 	# Functions part 1: Use some of our functions
 	#######################################################################################################################################################
 	_set_default_values "${@}" # see functions
-	if [[ -n ${qbt_cache_dir} && ${qbt_cache_dir_options} == "bs" ]]; then
-		_cache_dirs_qbt_env_copy
-	fi
 	if [[ ${1} == "install" ]]; then
 		local_install_help=false
 		for install_arg in "${@}"; do
@@ -4130,7 +4148,7 @@ if [[ ${BASH_SOURCE[0]} == "${0}" ]]; then
 				printf '\n%b\n' " ${unicode_cyan_light_circle} ${text_bold}${text_underlined}Here is the help description for this flag:${color_end}"
 				printf '\n%b\n' " Default build location: ${color_cyan}${qbt_install_dir_short}${color_end}"
 				printf '\n%b\n' " ${color_blue_light}-b${color_end} or ${color_blue_light}--build-directory${color_end} to set the location of the build directory."
-				printf '\n%b\n' " ${color_yellow}Paths are relative to the script location. I recommend that you use a full path.${color_end}"
+				printf '\n%b\n' " ${color_yellow}Paths are relative to the current working directory. I recommend that you use a full path.${color_end}"
 				printf '\n%b\n' " ${text_dim}${unicode_blue_light_circle} Usage example:${color_end} ${text_dim}${color_green}${qbt_working_dir_short}/${script_basename}${color_end} ${text_dim}${color_magenta_light}all${color_end} ${text_dim}- Will install all modules and build libtorrent to the default build location${color_end}"
 				printf '\n%b\n' " ${text_dim}${unicode_blue_light_circle} Usage example:${color_end} ${text_dim}${color_green}${qbt_working_dir_short}/${script_basename}${color_end} ${text_dim}${color_magenta_light}module${color_end} ${text_dim}- Will install a single module to the default build location${color_end}"
 				printf '\n%b\n\n' " ${text_dim}${unicode_blue_light_circle} Usage example:${color_end} ${text_dim}${color_green}${qbt_working_dir_short}/${script_basename}${color_end} ${text_dim}${color_magenta_light}module${color_end} ${color_blue_light}-b${color_end} ${text_dim}${color_cyan_light}\"\$HOME/build\"${color_end} ${text_dim}- will specify a custom build directory and install a specific module to that custom location${color_end}"
@@ -4179,9 +4197,11 @@ if [[ ${BASH_SOURCE[0]} == "${0}" ]]; then
 				printf '\n%b\n' " ${unicode_cyan_light_circle} ${text_bold}${text_underlined}Here is the help description for this flag:${color_end}"
 				printf '\n%b\n' " ${unicode_red_circle}${color_red_light} GitHub action and Alpine specific. You probably don't need it${color_end}"
 				printf '\n%b\n' " This switch bootstraps the musl cross build files needed for any provided and supported architecture"
-				printf '\n%b\n' " ${unicode_yellow_circle} armhf"
-				printf '%b\n' " ${unicode_yellow_circle} armv7"
-				printf '%b\n' " ${unicode_yellow_circle} aarch64"
+				printf '\n'
+				while IFS= read -r arches; do
+					[[ ${arches} != "default" ]] && printf '%b\n' " ${unicode_yellow_circle} ${arches}"
+				done < <(printf '%s\n' "${!multi_arch_options[@]}" | sort)
+				unset arches
 				printf '\n%b\n' "${color_green_light} Usage:${color_end} ${color_cyan_light}${qbt_working_dir_short}/${script_basename}${color_end} ${color_blue_light}-ma ${qbt_cross_name/#default/aarch64} -bs-ma${color_end}"
 				printf '\n%b\n\n' " ${unicode_yellow_circle} You can also set it as a variable to trigger cross building: ${color_blue_light}export qbt_cross_name=${qbt_cross_name/#default/aarch64}${color_end}"
 				exit
@@ -4222,7 +4242,7 @@ if [[ ${BASH_SOURCE[0]} == "${0}" ]]; then
 				printf '\n%b\n' " Additional flags supported: ${color_cyan_light}bs${color_end} - download cache for all activated modules then exit"
 				printf '\n%b\n' " ${unicode_blue_light_circle} Usage example: ${color_blue_light}-cd ~/cache_dir${color_end}"
 				printf '\n%b\n' " ${unicode_blue_light_circle} Usage example: ${color_blue_light}-cd ~/cache_dir rm${color_end}"
-				printf '\n%b\n\n' " ${unicode_blue_light_circle} Usage example: ${color_blue_light}-cd ~/cache_dir bs${color_end}"
+				printf '\n%b\n\n' " ${unicode_blue_light_circle} Usage example: ${color_blue_light}-cd ~/cache_dir bs all${color_end}"
 				exit
 				;;
 			-h-d | --help-debug)
@@ -4256,9 +4276,11 @@ if [[ ${BASH_SOURCE[0]} == "${0}" ]]; then
 				printf '\n%b\n' " ${unicode_cyan_light_circle} ${text_bold}${text_underlined}Here is the help description for this flag:${color_end}"
 				printf '\n%b\n' " ${unicode_red_circle}${color_red_light} GitHub action and Alpine specific. You probably don't need it${color_end}"
 				printf '\n%b\n' " This switch will make the script use the cross build configuration for these supported architectures"
-				printf '\n%b\n' " ${unicode_yellow_circle} armhf"
-				printf '%b\n' " ${unicode_yellow_circle} armv7"
-				printf '%b\n' " ${unicode_yellow_circle} aarch64"
+				printf '\n'
+				while IFS= read -r arches; do
+					[[ ${arches} != "default" ]] && printf '%b\n' " ${unicode_yellow_circle} ${arches}"
+				done < <(printf '%s\n' "${!multi_arch_options[@]}" | sort)
+				unset arches
 				printf '\n%b\n' "${color_green_light} Usage:${color_end} ${color_cyan_light}${qbt_working_dir_short}/${script_basename}${color_end} ${color_blue_light}-ma ${qbt_cross_name/#default/aarch64}${color_end}"
 				printf '\n%b\n\n' " ${unicode_yellow_circle} You can also set it as a variable to trigger cross building: ${color_blue_light}export qbt_cross_name=${qbt_cross_name/#default/aarch64}${color_end}"
 				exit
@@ -4307,7 +4329,7 @@ if [[ ${BASH_SOURCE[0]} == "${0}" ]]; then
 				printf '\n%b\n' " ${unicode_cyan_light_circle} ${text_bold}${text_underlined}Here is the help description for this flag:${color_end}"
 				printf '\n%b\n' " Specify a proxy URL and PORT to use with curl and git"
 				printf '\n%b\n' " ${unicode_blue_light_circle} Usage examples:"
-				printf '\n%b\n' " ${color_blue_light}-p${color_end} ${color_cyan_light}username:password@https://123.456.789.321:8443${color_end}"
+				printf '\n%b\n' " ${color_blue_light}-p${color_end} ${color_cyan_light}https://username:password@proxy.com:8443${color_end}"
 				printf '\n%b\n' " ${color_blue_light}-p${color_end} ${color_cyan_light}https://proxy.com:12345${color_end}"
 				printf '\n%b\n' " ${unicode_yellow_circle} Call this before the help option to see outcome dynamically:"
 				printf '\n%b\n\n' " ${color_blue_light}-p${color_end} ${color_cyan_light}https://proxy.com:12345${color_end} ${color_blue_light}-h-p${color_end}"
@@ -4685,14 +4707,15 @@ _libtorrent() {
 			libtorrent_library_filename="libtorrent-rasterbar.a"
 		fi
 
+		# The .pc lists no libboost_system.a (header-only, and not built since Boost 1.89) and carries TORRENT_NO_DEPRECATE to match deprecated-functions=off
 		if [[ ${libtorrent_version_hpp} =~ ^2\. ]]; then
 			lt_version_options=()
-			libtorrent_libs="-l:libboost_system.a -l:${libtorrent_library_filename} -l:libtry_signal.a ${arm_libatomic}"
-			lt_cmake_flags="-DTORRENT_USE_LIBCRYPTO -DTORRENT_USE_OPENSSL -DTORRENT_USE_I2P=1 -DBOOST_ALL_NO_LIB -DBOOST_ASIO_ENABLE_CANCELIO -DBOOST_ASIO_HAS_STD_CHRONO -DBOOST_MULTI_INDEX_DISABLE_SERIALIZATION -DBOOST_SYSTEM_NO_DEPRECATED -DBOOST_SYSTEM_STATIC_LINK=1 -DTORRENT_SSL_PEERS -DBOOST_ASIO_NO_DEPRECATED"
+			libtorrent_libs="-l:${libtorrent_library_filename} -l:libtry_signal.a ${arm_libatomic}"
+			lt_cmake_flags="-DTORRENT_USE_LIBCRYPTO -DTORRENT_USE_OPENSSL -DTORRENT_USE_I2P=1 -DBOOST_ALL_NO_LIB -DBOOST_ASIO_ENABLE_CANCELIO -DBOOST_ASIO_HAS_STD_CHRONO -DBOOST_MULTI_INDEX_DISABLE_SERIALIZATION -DBOOST_SYSTEM_NO_DEPRECATED -DBOOST_SYSTEM_STATIC_LINK=1 -DTORRENT_SSL_PEERS -DBOOST_ASIO_NO_DEPRECATED -DTORRENT_NO_DEPRECATE"
 		else
 			lt_version_options=("iconv=on")
-			libtorrent_libs="-l:libboost_system.a -l:${libtorrent_library_filename} ${arm_libatomic} -l:libiconv.a"
-			lt_cmake_flags="-DTORRENT_USE_LIBCRYPTO -DTORRENT_USE_OPENSSL -DTORRENT_USE_I2P=1 -DBOOST_ALL_NO_LIB -DBOOST_ASIO_ENABLE_CANCELIO -DBOOST_ASIO_HAS_STD_CHRONO -DBOOST_MULTI_INDEX_DISABLE_SERIALIZATION -DBOOST_SYSTEM_NO_DEPRECATED -DBOOST_SYSTEM_STATIC_LINK=1 -DTORRENT_USE_ICONV=1"
+			libtorrent_libs="-l:${libtorrent_library_filename} ${arm_libatomic} -l:libiconv.a"
+			lt_cmake_flags="-DTORRENT_USE_LIBCRYPTO -DTORRENT_USE_OPENSSL -DTORRENT_USE_I2P=1 -DBOOST_ALL_NO_LIB -DBOOST_ASIO_ENABLE_CANCELIO -DBOOST_ASIO_HAS_STD_CHRONO -DBOOST_MULTI_INDEX_DISABLE_SERIALIZATION -DBOOST_SYSTEM_NO_DEPRECATED -DBOOST_SYSTEM_STATIC_LINK=1 -DTORRENT_USE_ICONV=1 -DTORRENT_NO_DEPRECATE"
 		fi
 
 		"${qbt_install_dir}/boost/b2" -j"$(nproc)" \
@@ -4822,8 +4845,8 @@ _qtbase() {
 		QT_MKSPECS
 	fi
 
-	# force qmake to build and link statically against the cross compiler.
-	if [[ ${qbt_build_tool} != "cmake" && -f "mkspecs/linux-g++/qmake.conf" ]]; then
+	# force qmake to build and link statically against the cross compiler, unless -si asked for a dynamically linked libc.
+	if [[ ${qbt_build_tool} != "cmake" && ${qbt_static_ish} != "yes" && -f "mkspecs/linux-g++/qmake.conf" ]]; then
 		sed -i '/load(qt_config)/i QMAKE_LFLAGS = -static --static' "mkspecs/linux-g++/qmake.conf"
 	fi
 	local arm_libatomic=""

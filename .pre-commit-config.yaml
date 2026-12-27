@@ -16,13 +16,22 @@ repos:
         files: '(qi\.bash|qbt-nox-static\.bash|qbittorrent-nox-static\.sh)$'
         pass_filenames: false
 
+      - id: make-tests-executable
+        name: Make test and dev script files executable
+        entry: git add --chmod=+x
+        language: system
+        files: '^(tests|tools/dev)/.*\.bash$'
+        require_serial: true
+
   - repo: https://github.com/pre-commit/pre-commit-hooks
     rev: v6.0.0
     hooks:
       - id: check-yaml
       - id: end-of-file-fixer
-        exclude: ^(docs/|patch/)
+        exclude: ^(docs/|patches/)
       - id: trailing-whitespace
+        # A patch keeps the trailing whitespace of the lines it changes
+        exclude: ^(docs/|patches/)
       - id: check-shebang-scripts-are-executable
 
   - repo: https://github.com/woodruffw/zizmor-pre-commit
@@ -40,4 +49,4 @@ repos:
     rev: v2.2.0
     hooks:
       - id: shell-fmt
-        args: ["-ci", "-sr", "-i", "0"]
+        args: ["-d", "-s", "-bn", "-ci", "-sr", "-i", "0"] # -d makes the hook fail on a difference; the rest matches tools/dev/verify.conf.bash
