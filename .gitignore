@@ -27,3 +27,9 @@ docs/yarn-error.log*
 
 # Agent scratch: verify logs, task briefs and reports
 .superpowers/
+
+docs/*
+.claude/settings.local.json
+.github/workflows/send_files.yaml
+.github/workflows/deploy.yml
+.github/workflows/deploy.yml
